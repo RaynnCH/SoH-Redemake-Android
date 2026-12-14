@@ -1,0 +1,117 @@
+name: Android Build
+
+# Build Android untuk basis ports-9.3.2-release.3 (branch build/**).
+# Resep mengikuti android-standard-release.yml basis yang sama (patch
+# libultraship, host deps, NDK 26, GenerateSohOtr), tanpa guard
+# github.repository dan tanpa secret: APK ditandatangani keystore yang
+# dibuat sekali lalu disimpan di cache CI repo ini.
+on:
+  push:
+    branches: [main, "build/**", "general/**", "graphics/**", Sprint-Test]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (armv64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Apply Android engine support
+        run: |
+          git -C libultraship apply --check ../CMake/patches/libultraship-android.patch
+          git -C libultraship apply ../CMake/patches/libultraship-android.patch
+          git -C libultraship apply --ignore-space-change --check ../CMake/patches/libultraship-powervr.patch
+          git -C libultraship apply --ignore-space-change ../CMake/patches/libultraship-powervr.patch
+          git -C libultraship apply --check ../CMake/patches/libultraship-android-fullscreen.patch
+          git -C libultraship apply ../CMake/patches/libultraship-android-fullscreen.patch
+          cmake -P CMake/ControllerHudInputSupport.cmake
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libzip-dev libpng-dev zlib1g-dev
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-build-gradle-${{ runner.os }}-${{ hashFiles('Android/**/*.gradle', 'Android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: android-build-gradle-${{ runner.os }}-
+
+      - name: Install Android toolchain
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.0.10792818" "cmake;3.31.5" "platforms;android-31" "build-tools;35.0.0"
+
+      - name: Generate matching support archive
+        run: |
+          cmake -S . -B build-host-tools -G Ninja -DSOH_TOOLS_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-host-tools --target GenerateSohOtr --parallel 4
+          test -s build-host-tools/soh/soh.o2r
+
+      - name: Restore signing keystore
+        id: keystore-cache
+        uses: actions/cache@v4
+        with:
+          path: ci-release.jks
+          key: ci-keystore-v1
+
+      - name: Create signing keystore
+        if: steps.keystore-cache.outputs.cache-hit != 'true'
+        run: |
+          keytool -genkeypair -v -keystore ci-release.jks -alias soh -keyalg RSA -keysize 2048 \
+            -validity 10000 -storepass android -keypass android -dname "CN=SOH CI"
+
+      - name: Build APK
+        working-directory: Android
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '4'
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleRelease --console=plain --max-workers=4 \
+            -PstoreFile=$GITHUB_WORKSPACE/ci-release.jks \
+            -PstorePassword=android \
+            -PkeyAlias=soh \
+            -PkeyPassword=android 2>&1 | tee "$GITHUB_WORKSPACE/build-apk.log" || {
+              grep -E "error:|FAILED|What went wrong|Could not|undefined|fatal" "$GITHUB_WORKSPACE/build-apk.log" | head -n 40 | while IFS= read -r line; do
+                echo "::error::${line}"
+              done
+              tail -n 30 "$GITHUB_WORKSPACE/build-apk.log" | while IFS= read -r line; do
+                echo "::error::TAIL: ${line}"
+              done
+              exit 1
+            }
+
+      - name: Verify APK package
+        run: |
+          APK=$(find Android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | head -1
+          # Branch topik bisa masih com.linkzenic.soh (mis. build/lus-remake)
+          # atau sudah com.raynnch.soh (build/package-sohr).
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | grep -E "package: name='com\.(linkzenic|raynnch)\.soh'"
+          cp "$APK" sohr-android-${{ github.run_number }}_armv64.apk
+          sha256sum sohr-android-${{ github.run_number }}_armv64.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sohr-android-armv64-apk
+          path: sohr-android-${{ github.run_number }}_armv64.apk
+          if-no-files-found: error
+          retention-days: 14
