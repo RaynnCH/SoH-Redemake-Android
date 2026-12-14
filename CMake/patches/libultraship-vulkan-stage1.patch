@@ -1519,7 +1519,7 @@ diff --git a/src/fast/backends/gfx_vulkan.cpp b/src/fast/backends/gfx_vulkan.cpp
 new file mode 100644
 --- /dev/null
 +++ b/src/fast/backends/gfx_vulkan.cpp
-@@ -0,0 +1,2055 @@
+@@ -0,0 +1,2060 @@
 +#include "fast/backends/gfx_vulkan.h"
 +
 +// gfx_sdl.h uses SDL types (SDL_Event, SDL_Rect, ...) without including
@@ -1544,6 +1544,11 @@ new file mode 100644
 +// completely unaffected there.
 +
 +#if defined(__ANDROID__)
++// VK_KHR_ANDROID_SURFACE_EXTENSION_NAME is only declared by
++// <vulkan/vulkan_android.h>, which <vulkan/vulkan.h> pulls in only
++// when VK_USE_PLATFORM_ANDROID_KHR is defined before the include
++// (SDL_vulkan.h includes vulkan.h too, so define it before both).
++#define VK_USE_PLATFORM_ANDROID_KHR
 +#include <SDL2/SDL_vulkan.h>
 +#include <vulkan/vulkan.h>
 +#endif
