@@ -1,0 +1,1382 @@
+diff --git a/include/fast/Fast3dWindow.h b/include/fast/Fast3dWindow.h
+--- a/include/fast/Fast3dWindow.h
++++ b/include/fast/Fast3dWindow.h
+@@ -23,7 +23,15 @@
+     FAST3D_DXGI_DX11 = 1,
+     FAST3D_SDL_OPENGL = 2,
+     FAST3D_SDL_METAL = 3,
++    // Stage-1 Vulkan backend (Android). Registered after OpenGL so the
++    // default backend stays OpenGL; only offered when a Vulkan driver
++    // probe succeeds. See backends/gfx_vulkan.h.
++    FAST3D_SDL_VULKAN = 4,
+ };
++
++// Defined when the Vulkan stage-1 backend is compiled in, so game-side
++// settings code can guard its Vulkan entry without depending on the enum.
++#define FAST3D_HAS_VULKAN_BACKEND 1
+ 
+ class Fast3dWindow : public Ship::Window {
+   public:
+diff --git a/include/fast/backends/gfx_sdl.h b/include/fast/backends/gfx_sdl.h
+--- a/include/fast/backends/gfx_sdl.h
++++ b/include/fast/backends/gfx_sdl.h
+@@ -41,6 +41,15 @@
+     void Destroy() override;
+     bool IsFullscreen() override;
+ 
++    // Raw SDL window for backends that create their own surface
++    // (Vulkan stage 1). Null before Init().
++    SDL_Window* GetSDLWindow() const {
++        return mWnd;
++    }
++    bool IsVulkanWindow() const {
++        return mUseVulkan;
++    }
++
+   private:
+     void SetFullscreenImpl(bool on, bool call_callback);
+     void HandleSingleEvent(SDL_Event& event);
+@@ -52,7 +61,8 @@
+     void OnMouseButtonUp(int btn) const;
+     void SyncFramerateWithTime() const;
+ 
+-    SDL_Window* mWnd;
++    SDL_Window* mWnd = nullptr;
++    bool mUseVulkan = false;
+     SDL_Rect mCursorClip;
+     SDL_GLContext mCtx;
+     SDL_Renderer* mRenderer;
+diff --git a/src/fast/Fast3dWindow.cpp b/src/fast/Fast3dWindow.cpp
+--- a/src/fast/Fast3dWindow.cpp
++++ b/src/fast/Fast3dWindow.cpp
+@@ -8,6 +8,7 @@
+ #include "fast/backends/gfx_sdl.h"
+ #include "fast/backends/gfx_dxgi.h"
+ #include "fast/backends/gfx_opengl.h"
++#include "fast/backends/gfx_vulkan.h"
+ #include "fast/backends/gfx_metal.h"
+ #include "fast/backends/gfx_direct3d_common.h"
+ #include "fast/backends/gfx_direct3d11.h"
+@@ -37,6 +38,13 @@
+     }
+ #endif
+     AddAvailableWindowBackend(WindowBackend::FAST3D_SDL_OPENGL);
++    // Vulkan stage 1: registered after OpenGL so GetSavedWindowBackend()
++    // keeps OpenGL as the default, and only when the driver probe passes.
++    // On devices without working Vulkan it never appears in settings and
++    // a saved Vulkan selection falls back to OpenGL automatically.
++    if (Vulkan_IsSupported()) {
++        AddAvailableWindowBackend(WindowBackend::FAST3D_SDL_VULKAN);
++    }
+ }
+ 
+ Fast3dWindow::Fast3dWindow(std::shared_ptr<Ship::Gui> gui)
+@@ -143,16 +151,30 @@
+             mRenderingApi = new GfxRenderingAPIDX11(static_cast<GfxWindowBackendDXGI*>(mWindowManagerApi));
+             break;
+ #endif
+-#ifdef ENABLE_OPENGL
+-        case WindowBackend::FAST3D_SDL_OPENGL:
+-            mRenderingApi = new GfxRenderingAPIOGL();
+-            mWindowManagerApi = new GfxWindowBackendSDL2();
+-            break;
+-#endif
+ #ifdef __APPLE__
+         case WindowBackend::FAST3D_SDL_METAL:
+             mRenderingApi = new GfxRenderingAPIMetal();
+             mWindowManagerApi = new GfxWindowBackendSDL2();
++            break;
++#endif
++        case WindowBackend::FAST3D_SDL_VULKAN:
++            if (Vulkan_IsSupported()) {
++                mWindowManagerApi = new GfxWindowBackendSDL2();
++                mRenderingApi =
++                    new GfxRenderingAPIVulkan(static_cast<GfxWindowBackendSDL2*>(mWindowManagerApi));
++                break;
++            }
++            // Driver disappeared between registration and init: fall back
++            // to OpenGL instead of starting with no renderer.
++            SPDLOG_WARN("Vulkan selected but not supported on this device, falling back to OpenGL");
++            SetWindowBackend(WindowBackend::FAST3D_SDL_OPENGL);
++            [[fallthrough]];
++#ifdef ENABLE_OPENGL
++        case WindowBackend::FAST3D_SDL_OPENGL:
++            if (mRenderingApi == nullptr) {
++                mRenderingApi = new GfxRenderingAPIOGL();
++                mWindowManagerApi = new GfxWindowBackendSDL2();
++            }
+             break;
+ #endif
+         default:
+@@ -401,6 +423,8 @@
+             return "OpenGL";
+         case WindowBackend::FAST3D_SDL_METAL:
+             return "Metal";
++        case WindowBackend::FAST3D_SDL_VULKAN:
++            return "Vulkan";
+         default:
+             return "";
+     }
+diff --git a/src/fast/backends/gfx_sdl2.cpp b/src/fast/backends/gfx_sdl2.cpp
+--- a/src/fast/backends/gfx_sdl2.cpp
++++ b/src/fast/backends/gfx_sdl2.cpp
+@@ -34,6 +34,7 @@
+ #include <SDL2/SDL.h>
+ #define GL_GLEXT_PROTOTYPES 1
+ #include <SDL2/SDL_opengles2.h>
++#include <SDL2/SDL_vulkan.h>
+ #endif
+ 
+ #include "ship/window/gui/Gui.h"
+@@ -331,10 +332,11 @@
+ 
+     SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
+ 
++    mUseVulkan = strcmp(gfxApiName, "Vulkan") == 0;
+ #if defined(__APPLE__)
+     bool use_opengl = strcmp(gfxApiName, "OpenGL") == 0;
+ #else
+-    constexpr bool use_opengl = true;
++    bool use_opengl = !mUseVulkan;
+ #endif
+ 
+     if (use_opengl) {
+@@ -379,7 +381,9 @@
+     Uint32 flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+ #endif
+ 
+-    if (use_opengl) {
++    if (mUseVulkan) {
++        flags = flags | SDL_WINDOW_VULKAN;
++    } else if (use_opengl) {
+         flags = flags | SDL_WINDOW_OPENGL;
+     } else {
+         flags = flags | SDL_WINDOW_METAL;
+@@ -404,7 +408,18 @@
+         posY = 100;
+     }
+ 
+-    if (use_opengl) {
++    if (mUseVulkan) {
++        // No GL context and no SDL renderer: the Vulkan backend creates
++        // its surface/swapchain from this window in its own Init(), which
++        // the interpreter calls right after this function returns. ImGui
++        // gets no renderer backend in stage 1 (see Fast3dGui).
++        SDL_GetWindowSize(mWnd, &mWindowWidth, &mWindowHeight);
++        if (startFullScreen) {
++            SetFullscreenImpl(true, false);
++        }
++        window_impl.Opengl = { mWnd, nullptr };
++        window_impl.Backend = WindowBackend::FAST3D_SDL_VULKAN;
++    } else if (use_opengl) {
+         SDL_GL_GetDrawableSize(mWnd, &mWindowWidth, &mWindowHeight);
+ 
+         if (startFullScreen) {
+@@ -525,10 +540,17 @@
+ }
+ 
+ void GfxWindowBackendSDL2::GetDimensions(uint32_t* width, uint32_t* height, int32_t* posX, int32_t* posY) {
++    if (mUseVulkan) {
++        SDL_Vulkan_GetDrawableSize(mWnd, static_cast<int*>((void*)width), static_cast<int*>((void*)height));
++    }
+ #ifdef __APPLE__
+-    SDL_GetWindowSize(mWnd, static_cast<int*>((void*)width), static_cast<int*>((void*)height));
++    else {
++        SDL_GetWindowSize(mWnd, static_cast<int*>((void*)width), static_cast<int*>((void*)height));
++    }
+ #else
+-    SDL_GL_GetDrawableSize(mWnd, static_cast<int*>((void*)width), static_cast<int*>((void*)height));
++    else {
++        SDL_GL_GetDrawableSize(mWnd, static_cast<int*>((void*)width), static_cast<int*>((void*)height));
++    }
+ #endif
+     SDL_GetWindowPosition(mWnd, static_cast<int*>(posX), static_cast<int*>(posY));
+ }
+@@ -747,7 +769,9 @@
+     }
+ 
+     SyncFramerateWithTime();
+-    SDL_GL_SwapWindow(mWnd);
++    if (!mUseVulkan) {
++        SDL_GL_SwapWindow(mWnd);
++    }
+ }
+ 
+ void GfxWindowBackendSDL2::SwapBuffersEnd() {
+@@ -783,7 +807,9 @@
+ 
+ void GfxWindowBackendSDL2::Destroy() {
+     // TODO: destroy _any_ resources used by SDL
+-    SDL_GL_DeleteContext(mCtx);
++    if (!mUseVulkan) {
++        SDL_GL_DeleteContext(mCtx);
++    }
+     SDL_DestroyWindow(mWnd);
+     SDL_DestroyRenderer(mRenderer);
+     SDL_Quit();
+diff --git a/src/fast/Fast3dGui.cpp b/src/fast/Fast3dGui.cpp
+--- a/src/fast/Fast3dGui.cpp
++++ b/src/fast/Fast3dGui.cpp
+@@ -168,6 +168,16 @@
+                                 static_cast<ID3D11DeviceContext*>(mImpl.Dx11.DeviceContext));
+             break;
+ #endif
++        case WindowBackend::FAST3D_SDL_VULKAN: {
++            // Stage 1 has no ImGui renderer backend yet. Build the font
++            // atlas on the CPU so ImGui::NewFrame() does not assert; draw
++            // data is discarded in ImGuiRenderDrawData's default case.
++            unsigned char* pixels = nullptr;
++            int width = 0;
++            int height = 0;
++            ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
++            break;
++        }
+         default:
+             break;
+     }
+diff --git a/src/fast/CMakeLists.txt b/src/fast/CMakeLists.txt
+--- a/src/fast/CMakeLists.txt
++++ b/src/fast/CMakeLists.txt
+@@ -41,3 +41,10 @@
+ 
+ source_group("graphic" FILES ${Source_Files__Graphic})
+ target_sources(libultraship PRIVATE ${Source_Files__Graphic})
++
++# Vulkan stage-1 backend (gfx_vulkan.cpp, picked up by the backends glob
++# above). Android ships the Vulkan loader as a system library from API 24;
++# the backend probes at runtime and OpenGL stays the default/fallback.
++if (CMAKE_SYSTEM_NAME STREQUAL "Android")
++    target_link_libraries(libultraship PRIVATE vulkan)
++endif()
+diff --git a/include/fast/backends/gfx_vulkan.h b/include/fast/backends/gfx_vulkan.h
+new file mode 100644
+--- /dev/null
++++ b/include/fast/backends/gfx_vulkan.h
+@@ -0,0 +1,139 @@
++#pragma once
++
++// Vulkan rendering backend for Fast3D (stage 1).
++//
++// Stage 1 scope: instance / physical device / logical device / queue,
++// SDL surface, swapchain, render pass, framebuffers, command pool/buffer,
++// a minimal graphics pipeline (embedded SPIR-V, no vertex inputs) and a
++// clear-colour present loop. The N64 combiner (shader generation, textures,
++// framebuffer objects) is intentionally not implemented yet: every other
++// GfxRenderingAPI entry point is a safe no-op so the interpreter can run
++// against this backend without crashing, it just does not draw the game.
++//
++// OpenGL remains the default backend. This backend is only registered as
++// available when Vulkan_IsSupported() succeeds, so on devices without a
++// working Vulkan driver the settings list never offers it and a saved
++// Vulkan selection falls back to OpenGL (see Fast3dWindow).
++
++#include "gfx_rendering_api.h"
++
++#include <cstdint>
++#include <vector>
++
++struct SDL_Window;
++
++namespace Fast {
++
++class GfxWindowBackendSDL2;
++
++// Probe used before registering the backend. Creates and destroys a bare
++// Vulkan instance and checks for at least one physical device with a
++// graphics queue. Returns false on non-Android builds and whenever the
++// loader/driver is missing or unusable. Never throws.
++bool Vulkan_IsSupported();
++
++class GfxRenderingAPIVulkan final : public GfxRenderingAPI {
++  public:
++    explicit GfxRenderingAPIVulkan(GfxWindowBackendSDL2* windowBackend);
++    ~GfxRenderingAPIVulkan() override;
++
++    const char* GetName() override;
++    int GetMaxTextureSize() override;
++    GfxClipParameters GetClipParameters() override;
++    void UnloadShader(ShaderProgram* oldPrg) override;
++    void LoadShader(ShaderProgram* newPrg) override;
++    void ClearShaderCache() override;
++    ShaderProgram* CreateAndLoadNewShader(uint64_t shaderId0, uint64_t shaderId1) override;
++    ShaderProgram* LookupShader(uint64_t shaderId0, uint64_t shaderId1) override;
++    void ShaderGetInfo(ShaderProgram* prg, uint8_t* numInputs, bool usedTextures[2]) override;
++    uint32_t NewTexture() override;
++    void SelectTexture(int tile, uint32_t textureId) override;
++    void UploadTexture(const uint8_t* rgba32Buf, uint32_t width, uint32_t height) override;
++    void SetSamplerParameters(int sampler, bool linear_filter, uint32_t cms, uint32_t cmt) override;
++    void SetDepthTestAndMask(bool depth_test, bool z_upd) override;
++    void SetZmodeDecal(bool decal) override;
++    void SetViewport(int x, int y, int width, int height) override;
++    void SetScissor(int x, int y, int width, int height) override;
++    void SetUseAlpha(bool useAlpha) override;
++    void DrawTriangles(float buf_vbo[], size_t buf_vbo_len, size_t buf_vbo_num_tris) override;
++    void Init() override;
++    void OnResize() override;
++    void StartFrame() override;
++    void EndFrame() override;
++    void FinishRender() override;
++    int CreateFramebuffer() override;
++    void UpdateFramebufferParameters(int fb_id, uint32_t width, uint32_t height, uint32_t msaa_level,
++                                     bool opengl_invertY, bool render_target, bool has_depth_buffer,
++                                     bool can_extract_depth) override;
++    void StartDrawToFramebuffer(int fbId, float noiseScale) override;
++    void CopyFramebuffer(int fbDstId, int fbSrcId, int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0,
++                         int dstX1, int dstY1) override;
++    void ClearFramebuffer(bool color, bool depth) override;
++    void ReadFramebufferToCPU(int fbId, uint32_t width, uint32_t height, uint16_t* rgba16Buf) override;
++    void ResolveMSAAColorBuffer(int fbIdTarger, int fbIdSrc) override;
++    std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
++    GetPixelDepth(int fb_id, const std::set<std::pair<float, float>>& coordinates) override;
++    void* GetFramebufferTextureId(int fbId) override;
++    void SelectTextureFb(int fbId) override;
++    void DeleteTexture(uint32_t texId) override;
++    void SetTextureFilter(FilteringMode mode) override;
++    FilteringMode GetTextureFilter() override;
++    void SetSrgbMode() override;
++    ImTextureID GetTextureById(int id) override;
++    void SetCurrentPrimDepth(float depth) override;
++
++    // True once Init() brought up instance/device/swapchain. When false the
++    // backend stays inert (clear/present are skipped) instead of crashing;
++    // the caller is expected to have probed with Vulkan_IsSupported() first
++    // so this is only a last-resort guard.
++    bool IsInitialized() const {
++        return mInitialized;
++    }
++
++  private:
++    bool CreateInstance();
++    bool PickPhysicalDevice();
++    bool CreateLogicalDevice();
++    bool CreateSwapchain();
++    void DestroySwapchain();
++    bool RecreateSwapchain();
++    bool CreateRenderPassAndPipeline();
++    bool CreateFramebuffers();
++    bool CreateCommandObjects();
++    void DestroyAll();
++    void PresentClearFrame();
++
++    GfxWindowBackendSDL2* mWindowBackend = nullptr;
++    bool mInitialized = false;
++    bool mSwapchainOutOfDate = false;
++    FilteringMode mFilterMode = FILTER_THREE_POINT;
++    int mNextFramebufferId = 1;
++    uint32_t mNextTextureId = 1;
++    uint32_t mFrameCount = 0;
++
++    // Opaque Vulkan handles (VkInstance etc. stored as void* so this header
++    // does not need <vulkan/vulkan.h> on platforms without the SDK headers).
++    void* mInstance = nullptr;
++    void* mSurface = nullptr;
++    void* mPhysicalDevice = nullptr;
++    void* mDevice = nullptr;
++    void* mGraphicsQueue = nullptr;
++    uint32_t mGraphicsQueueFamily = 0;
++    void* mSwapchain = nullptr;
++    uint32_t mSwapchainFormat = 0;
++    uint32_t mSwapchainWidth = 0;
++    uint32_t mSwapchainHeight = 0;
++    std::vector<void*> mSwapchainImages;
++    std::vector<void*> mSwapchainImageViews;
++    std::vector<void*> mFramebuffers;
++    void* mRenderPass = nullptr;
++    void* mPipelineLayout = nullptr;
++    void* mPipeline = nullptr;
++    void* mCommandPool = nullptr;
++    void* mCommandBuffer = nullptr;
++    void* mImageAvailableSemaphore = nullptr;
++    void* mRenderFinishedSemaphore = nullptr;
++    void* mInFlightFence = nullptr;
++};
++
++} // namespace Fast
+diff --git a/src/fast/backends/gfx_vulkan.cpp b/src/fast/backends/gfx_vulkan.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/fast/backends/gfx_vulkan.cpp
+@@ -0,0 +1,983 @@
++#include "fast/backends/gfx_vulkan.h"
++#include "fast/backends/gfx_sdl.h"
++
++#include <spdlog/spdlog.h>
++
++#include <algorithm>
++#include <cstring>
++
++// Stage 1 Vulkan backend. Real implementation is Android-only for now
++// (the platform this fork ships); other platforms get inert stubs and
++// Vulkan_IsSupported() == false, so OpenGL/Metal/DX11 selection is
++// completely unaffected there.
++
++#if defined(__ANDROID__)
++#include <SDL2/SDL.h>
++#include <SDL2/SDL_vulkan.h>
++#include <vulkan/vulkan.h>
++#endif
++
++namespace Fast {
++
++#if defined(__ANDROID__)
++namespace {
++
++// Minimal SPIR-V 1.0 modules for the stage-1 pipeline. The vertex shader
++// writes a constant clip position (degenerate triangle, nothing visible);
++// the fragment shader writes a constant colour. They exist so pipeline
++// creation, render-pass execution and present are exercised end to end
++// before the N64 combiner shaders arrive in a later stage. Pipeline
++// creation failure is non-fatal: the clear/present loop still runs.
++constexpr uint32_t kVertexShaderSpv[] = {
++    0x07230203, 0x00010000, 0x00000000, 0x0000000c, 0x00000000, // header, bound = 12
++    0x00020011, 0x00000001,                                     // OpCapability Shader
++    0x0003000e, 0x00000000, 0x00000001,                         // OpMemoryModel Logical GLSL450
++    0x0005000f, 0x00000000, 0x0000000a, 0x6e69616d, 0x00000006, // OpEntryPoint Vertex %10 "main" %6
++    0x00040047, 0x00000006, 0x0000000b, 0x00000000,             // OpDecorate %6 BuiltIn Position
++    0x00020013, 0x00000001,                                     // %1 = OpTypeVoid
++    0x00030021, 0x00000002, 0x00000001,                         // %2 = OpTypeFunction %1
++    0x00030016, 0x00000003, 0x00000020,                         // %3 = OpTypeFloat 32
++    0x00040017, 0x00000004, 0x00000003, 0x00000004,             // %4 = OpTypeVector %3 4
++    0x00040020, 0x00000005, 0x00000003, 0x00000004,             // %5 = OpTypePointer Output %4
++    0x0004003b, 0x00000005, 0x00000006, 0x00000003,             // %6 = OpVariable %5 Output
++    0x0004002b, 0x00000003, 0x00000007, 0x00000000,             // %7 = OpConstant %3 0.0
++    0x0004002b, 0x00000003, 0x00000008, 0x3f800000,             // %8 = OpConstant %3 1.0
++    0x0007002c, 0x00000004, 0x00000009, 0x00000007, 0x00000007, 0x00000007, 0x00000008, // %9 composite
++    0x00050036, 0x00000001, 0x0000000a, 0x00000000, 0x00000002, // %10 = OpFunction %1 None %2
++    0x000200f8, 0x0000000b,                                     // %11 = OpLabel
++    0x0003003e, 0x00000006, 0x00000009,                         // OpStore %6 %9
++    0x000100fd,                                                 // OpReturn
++    0x00010038,                                                 // OpFunctionEnd
++};
++
++constexpr uint32_t kFragmentShaderSpv[] = {
++    0x07230203, 0x00010000, 0x00000000, 0x0000000c, 0x00000000, // header, bound = 12
++    0x00020011, 0x00000001,                                     // OpCapability Shader
++    0x0003000e, 0x00000000, 0x00000001,                         // OpMemoryModel Logical GLSL450
++    0x0005000f, 0x00000004, 0x0000000a, 0x6e69616d, 0x00000006, // OpEntryPoint Fragment %10 "main" %6
++    0x00030010, 0x0000000a, 0x00000007,                         // OpExecutionMode %10 OriginUpperLeft
++    0x00040047, 0x00000006, 0x0000001e, 0x00000000,             // OpDecorate %6 Location 0
++    0x00020013, 0x00000001,                                     // %1 = OpTypeVoid
++    0x00030021, 0x00000002, 0x00000001,                         // %2 = OpTypeFunction %1
++    0x00030016, 0x00000003, 0x00000020,                         // %3 = OpTypeFloat 32
++    0x00040017, 0x00000004, 0x00000003, 0x00000004,             // %4 = OpTypeVector %3 4
++    0x00040020, 0x00000005, 0x00000003, 0x00000004,             // %5 = OpTypePointer Output %4
++    0x0004003b, 0x00000005, 0x00000006, 0x00000003,             // %6 = OpVariable %5 Output
++    0x0004002b, 0x00000003, 0x00000007, 0x00000000,             // %7 = OpConstant %3 0.0
++    0x0004002b, 0x00000003, 0x00000008, 0x3f800000,             // %8 = OpConstant %3 1.0
++    0x0007002c, 0x00000004, 0x00000009, 0x00000008, 0x00000007, 0x00000008, 0x00000008, // %9 composite
++    0x00050036, 0x00000001, 0x0000000a, 0x00000000, 0x00000002, // %10 = OpFunction %1 None %2
++    0x000200f8, 0x0000000b,                                     // %11 = OpLabel
++    0x0003003e, 0x00000006, 0x00000009,                         // OpStore %6 %9
++    0x000100fd,                                                 // OpReturn
++    0x00010038,                                                 // OpFunctionEnd
++};
++
++bool Check(VkResult result, const char* what) {
++    if (result != VK_SUCCESS) {
++        SPDLOG_ERROR("Vulkan: {} failed (VkResult {})", what, static_cast<int>(result));
++        return false;
++    }
++    return true;
++}
++
++} // namespace
++#endif // __ANDROID__
++
++bool Vulkan_IsSupported() {
++#if defined(__ANDROID__)
++    // Bare instance + one physical device with a graphics queue is enough
++    // to offer the backend in settings. Surface/swapchain support is
++    // validated for real in Init(); if that fails the backend stays inert
++    // and logs instead of crashing (selection can be reverted in config).
++    VkApplicationInfo appInfo{};
++    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
++    appInfo.pApplicationName = "Ship of Harkinian";
++    appInfo.apiVersion = VK_API_VERSION_1_0;
++
++    VkInstanceCreateInfo createInfo{};
++    createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
++    createInfo.pApplicationInfo = &appInfo;
++
++    VkInstance instance = VK_NULL_HANDLE;
++    if (vkCreateInstance(&createInfo, nullptr, &instance) != VK_SUCCESS) {
++        return false;
++    }
++
++    uint32_t deviceCount = 0;
++    bool supported = false;
++    if (vkEnumeratePhysicalDevices(instance, &deviceCount, nullptr) == VK_SUCCESS && deviceCount > 0) {
++        std::vector<VkPhysicalDevice> devices(deviceCount);
++        if (vkEnumeratePhysicalDevices(instance, &deviceCount, devices.data()) == VK_SUCCESS) {
++            for (VkPhysicalDevice device : devices) {
++                uint32_t familyCount = 0;
++                vkGetPhysicalDeviceQueueFamilyProperties(device, &familyCount, nullptr);
++                std::vector<VkQueueFamilyProperties> families(familyCount);
++                vkGetPhysicalDeviceQueueFamilyProperties(device, &familyCount, families.data());
++                for (const auto& family : families) {
++                    if ((family.queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0) {
++                        supported = true;
++                        break;
++                    }
++                }
++                if (supported) {
++                    break;
++                }
++            }
++        }
++    }
++
++    vkDestroyInstance(instance, nullptr);
++    return supported;
++#else
++    return false;
++#endif
++}
++
++GfxRenderingAPIVulkan::GfxRenderingAPIVulkan(GfxWindowBackendSDL2* windowBackend) : mWindowBackend(windowBackend) {
++}
++
++GfxRenderingAPIVulkan::~GfxRenderingAPIVulkan() {
++    DestroyAll();
++}
++
++const char* GfxRenderingAPIVulkan::GetName() {
++    return "Vulkan";
++}
++
++int GfxRenderingAPIVulkan::GetMaxTextureSize() {
++    return 4096;
++}
++
++GfxClipParameters GfxRenderingAPIVulkan::GetClipParameters() {
++    // Vulkan clip space: z in [0, 1], y down (framebuffer coordinates).
++    return { true, true };
++}
++
++void GfxRenderingAPIVulkan::Init() {
++#if defined(__ANDROID__)
++    if (mWindowBackend == nullptr || mWindowBackend->GetSDLWindow() == nullptr) {
++        SPDLOG_ERROR("Vulkan: no SDL window, backend stays inert");
++        return;
++    }
++    if (!CreateInstance() || !PickPhysicalDevice() || !CreateLogicalDevice() || !CreateSwapchain() ||
++        !CreateRenderPassAndPipeline() || !CreateFramebuffers() || !CreateCommandObjects()) {
++        SPDLOG_ERROR("Vulkan: stage-1 initialisation failed, backend stays inert. "
++                     "Set Window.Backend.Id back to 2 (OpenGL) in the config to recover.");
++        DestroyAll();
++        return;
++    }
++    mInitialized = true;
++    SPDLOG_INFO("Vulkan: stage-1 backend ready ({}x{}, {} swapchain images). "
++                "Combiner not implemented yet, presenting clear colour only.",
++                mSwapchainWidth, mSwapchainHeight, mSwapchainImages.size());
++#endif
++}
++
++void GfxRenderingAPIVulkan::OnResize() {
++    mSwapchainOutOfDate = true;
++}
++
++void GfxRenderingAPIVulkan::StartFrame() {
++}
++
++void GfxRenderingAPIVulkan::EndFrame() {
++    PresentClearFrame();
++}
++
++void GfxRenderingAPIVulkan::FinishRender() {
++#if defined(__ANDROID__)
++    if (mInitialized && mDevice != nullptr) {
++        vkDeviceWaitIdle(reinterpret_cast<VkDevice>(mDevice));
++    }
++#endif
++}
++
++void GfxRenderingAPIVulkan::PresentClearFrame() {
++#if defined(__ANDROID__)
++    if (!mInitialized) {
++        return;
++    }
++    VkDevice device = reinterpret_cast<VkDevice>(mDevice);
++    VkSwapchainKHR swapchain = reinterpret_cast<VkSwapchainKHR>(mSwapchain);
++    VkFence fence = reinterpret_cast<VkFence>(mInFlightFence);
++    VkSemaphore imageAvailable = reinterpret_cast<VkSemaphore>(mImageAvailableSemaphore);
++    VkSemaphore renderFinished = reinterpret_cast<VkSemaphore>(mRenderFinishedSemaphore);
++    VkCommandBuffer commandBuffer = reinterpret_cast<VkCommandBuffer>(mCommandBuffer);
++
++    if (mSwapchainOutOfDate) {
++        if (!RecreateSwapchain()) {
++            return;
++        }
++        swapchain = reinterpret_cast<VkSwapchainKHR>(mSwapchain);
++    }
++
++    vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
++
++    uint32_t imageIndex = 0;
++    VkResult acquire = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, imageAvailable, VK_NULL_HANDLE,
++                                             &imageIndex);
++    if (acquire == VK_ERROR_OUT_OF_DATE_KHR) {
++        mSwapchainOutOfDate = true;
++        return;
++    }
++    if (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) {
++        SPDLOG_ERROR("Vulkan: vkAcquireNextImageKHR failed (VkResult {})", static_cast<int>(acquire));
++        return;
++    }
++    if (imageIndex >= mFramebuffers.size()) {
++        return;
++    }
++
++    vkResetFences(device, 1, &fence);
++    vkResetCommandBuffer(commandBuffer, 0);
++
++    VkCommandBufferBeginInfo beginInfo{};
++    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
++    if (!Check(vkBeginCommandBuffer(commandBuffer, &beginInfo), "vkBeginCommandBuffer")) {
++        return;
++    }
++
++    VkClearValue clearValue{};
++    // Distinct dark blue so a stage-1 frame is recognisable on device and
++    // cannot be mistaken for a black-screen hang.
++    clearValue.color = { { 0.02f, 0.05f, 0.18f, 1.0f } };
++
++    VkRenderPassBeginInfo renderPassInfo{};
++    renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
++    renderPassInfo.renderPass = reinterpret_cast<VkRenderPass>(mRenderPass);
++    renderPassInfo.framebuffer = reinterpret_cast<VkFramebuffer>(mFramebuffers[imageIndex]);
++    renderPassInfo.renderArea.offset = { 0, 0 };
++    renderPassInfo.renderArea.extent = { mSwapchainWidth, mSwapchainHeight };
++    renderPassInfo.clearValueCount = 1;
++    renderPassInfo.pClearValues = &clearValue;
++    vkCmdBeginRenderPass(commandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
++
++    if (mPipeline != nullptr) {
++        VkViewport viewport{ 0.0f, 0.0f, static_cast<float>(mSwapchainWidth),
++                             static_cast<float>(mSwapchainHeight), 0.0f, 1.0f };
++        VkRect2D scissor{ { 0, 0 }, { mSwapchainWidth, mSwapchainHeight } };
++        vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
++        vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
++        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
++                          reinterpret_cast<VkPipeline>(mPipeline));
++        vkCmdDraw(commandBuffer, 3, 1, 0, 0);
++    }
++
++    vkCmdEndRenderPass(commandBuffer);
++    if (!Check(vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer")) {
++        return;
++    }
++
++    VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
++    VkSubmitInfo submitInfo{};
++    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
++    submitInfo.waitSemaphoreCount = 1;
++    submitInfo.pWaitSemaphores = &imageAvailable;
++    submitInfo.pWaitDstStageMask = &waitStage;
++    submitInfo.commandBufferCount = 1;
++    submitInfo.pCommandBuffers = &commandBuffer;
++    submitInfo.signalSemaphoreCount = 1;
++    submitInfo.pSignalSemaphores = &renderFinished;
++    if (!Check(vkQueueSubmit(reinterpret_cast<VkQueue>(mGraphicsQueue), 1, &submitInfo, fence), "vkQueueSubmit")) {
++        return;
++    }
++
++    VkPresentInfoKHR presentInfo{};
++    presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
++    presentInfo.waitSemaphoreCount = 1;
++    presentInfo.pWaitSemaphores = &renderFinished;
++    presentInfo.swapchainCount = 1;
++    presentInfo.pSwapchains = &swapchain;
++    presentInfo.pImageIndices = &imageIndex;
++    VkResult present = vkQueuePresentKHR(reinterpret_cast<VkQueue>(mGraphicsQueue), &presentInfo);
++    if (present == VK_ERROR_OUT_OF_DATE_KHR || present == VK_SUBOPTIMAL_KHR) {
++        mSwapchainOutOfDate = true;
++    } else if (present != VK_SUCCESS) {
++        SPDLOG_ERROR("Vulkan: vkQueuePresentKHR failed (VkResult {})", static_cast<int>(present));
++    }
++    mFrameCount++;
++#endif
++}
++
++bool GfxRenderingAPIVulkan::CreateInstance() {
++#if defined(__ANDROID__)
++    SDL_Window* window = mWindowBackend->GetSDLWindow();
++    unsigned int extensionCount = 0;
++    if (!SDL_Vulkan_GetInstanceExtensions(window, &extensionCount, nullptr)) {
++        SPDLOG_ERROR("Vulkan: SDL_Vulkan_GetInstanceExtensions failed: {}", SDL_GetError());
++        return false;
++    }
++    std::vector<const char*> extensions(extensionCount);
++    if (!SDL_Vulkan_GetInstanceExtensions(window, &extensionCount, extensions.data())) {
++        SPDLOG_ERROR("Vulkan: SDL_Vulkan_GetInstanceExtensions failed: {}", SDL_GetError());
++        return false;
++    }
++
++    VkApplicationInfo appInfo{};
++    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
++    appInfo.pApplicationName = "Ship of Harkinian";
++    appInfo.apiVersion = VK_API_VERSION_1_0;
++
++    VkInstanceCreateInfo createInfo{};
++    createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
++    createInfo.pApplicationInfo = &appInfo;
++    createInfo.enabledExtensionCount = extensionCount;
++    createInfo.ppEnabledExtensionNames = extensions.data();
++
++    VkInstance instance = VK_NULL_HANDLE;
++    if (!Check(vkCreateInstance(&createInfo, nullptr, &instance), "vkCreateInstance")) {
++        return false;
++    }
++    mInstance = instance;
++
++    VkSurfaceKHR surface = VK_NULL_HANDLE;
++    if (!SDL_Vulkan_CreateSurface(window, instance, &surface)) {
++        SPDLOG_ERROR("Vulkan: SDL_Vulkan_CreateSurface failed: {}", SDL_GetError());
++        return false;
++    }
++    mSurface = surface;
++    return true;
++#else
++    return false;
++#endif
++}
++
++bool GfxRenderingAPIVulkan::PickPhysicalDevice() {
++#if defined(__ANDROID__)
++    VkInstance instance = reinterpret_cast<VkInstance>(mInstance);
++    VkSurfaceKHR surface = reinterpret_cast<VkSurfaceKHR>(mSurface);
++
++    uint32_t deviceCount = 0;
++    if (!Check(vkEnumeratePhysicalDevices(instance, &deviceCount, nullptr), "vkEnumeratePhysicalDevices") ||
++        deviceCount == 0) {
++        SPDLOG_ERROR("Vulkan: no physical devices");
++        return false;
++    }
++    std::vector<VkPhysicalDevice> devices(deviceCount);
++    vkEnumeratePhysicalDevices(instance, &deviceCount, devices.data());
++
++    for (VkPhysicalDevice device : devices) {
++        uint32_t familyCount = 0;
++        vkGetPhysicalDeviceQueueFamilyProperties(device, &familyCount, nullptr);
++        std::vector<VkQueueFamilyProperties> families(familyCount);
++        vkGetPhysicalDeviceQueueFamilyProperties(device, &familyCount, families.data());
++        for (uint32_t i = 0; i < familyCount; i++) {
++            VkBool32 presentSupport = VK_FALSE;
++            vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface, &presentSupport);
++            if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0 && presentSupport == VK_TRUE) {
++                VkPhysicalDeviceProperties properties{};
++                vkGetPhysicalDeviceProperties(device, &properties);
++                SPDLOG_INFO("Vulkan: using physical device '{}' (queue family {})", properties.deviceName, i);
++                mPhysicalDevice = device;
++                mGraphicsQueueFamily = i;
++                return true;
++            }
++        }
++    }
++    SPDLOG_ERROR("Vulkan: no device with graphics+present queue");
++    return false;
++#else
++    return false;
++#endif
++}
++
++bool GfxRenderingAPIVulkan::CreateLogicalDevice() {
++#if defined(__ANDROID__)
++    float queuePriority = 1.0f;
++    VkDeviceQueueCreateInfo queueInfo{};
++    queueInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
++    queueInfo.queueFamilyIndex = mGraphicsQueueFamily;
++    queueInfo.queueCount = 1;
++    queueInfo.pQueuePriorities = &queuePriority;
++
++    const char* deviceExtensions[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
++    VkDeviceCreateInfo createInfo{};
++    createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
++    createInfo.queueCreateInfoCount = 1;
++    createInfo.pQueueCreateInfos = &queueInfo;
++    createInfo.enabledExtensionCount = 1;
++    createInfo.ppEnabledExtensionNames = deviceExtensions;
++
++    VkDevice device = VK_NULL_HANDLE;
++    if (!Check(vkCreateDevice(reinterpret_cast<VkPhysicalDevice>(mPhysicalDevice), &createInfo, nullptr, &device),
++               "vkCreateDevice")) {
++        return false;
++    }
++    mDevice = device;
++    VkQueue queue = VK_NULL_HANDLE;
++    vkGetDeviceQueue(device, mGraphicsQueueFamily, 0, &queue);
++    mGraphicsQueue = queue;
++    return true;
++#else
++    return false;
++#endif
++}
++
++bool GfxRenderingAPIVulkan::CreateSwapchain() {
++#if defined(__ANDROID__)
++    VkPhysicalDevice physicalDevice = reinterpret_cast<VkPhysicalDevice>(mPhysicalDevice);
++    VkSurfaceKHR surface = reinterpret_cast<VkSurfaceKHR>(mSurface);
++    VkDevice device = reinterpret_cast<VkDevice>(mDevice);
++
++    VkSurfaceCapabilitiesKHR capabilities{};
++    if (!Check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, &capabilities),
++               "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")) {
++        return false;
++    }
++
++    uint32_t formatCount = 0;
++    vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount, nullptr);
++    if (formatCount == 0) {
++        SPDLOG_ERROR("Vulkan: surface reports no formats");
++        return false;
++    }
++    std::vector<VkSurfaceFormatKHR> formats(formatCount);
++    vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &formatCount, formats.data());
++    VkSurfaceFormatKHR chosenFormat = formats[0];
++    for (const auto& format : formats) {
++        if (format.format == VK_FORMAT_B8G8R8A8_UNORM || format.format == VK_FORMAT_R8G8B8A8_UNORM) {
++            chosenFormat = format;
++            break;
++        }
++    }
++
++    uint32_t presentModeCount = 0;
++    vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, nullptr);
++    std::vector<VkPresentModeKHR> presentModes(presentModeCount);
++    vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &presentModeCount, presentModes.data());
++    VkPresentModeKHR chosenPresentMode = VK_PRESENT_MODE_FIFO_KHR; // always supported
++    for (VkPresentModeKHR mode : presentModes) {
++        if (mode == VK_PRESENT_MODE_MAILBOX_KHR) {
++            chosenPresentMode = mode;
++            break;
++        }
++    }
++
++    VkExtent2D extent = capabilities.currentExtent;
++    if (extent.width == UINT32_MAX) {
++        int drawableWidth = 0;
++        int drawableHeight = 0;
++        SDL_Vulkan_GetDrawableSize(mWindowBackend->GetSDLWindow(), &drawableWidth, &drawableHeight);
++        extent.width = std::clamp(static_cast<uint32_t>(std::max(drawableWidth, 1)),
++                                  capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
++        extent.height = std::clamp(static_cast<uint32_t>(std::max(drawableHeight, 1)),
++                                   capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
++    }
++    if (extent.width == 0 || extent.height == 0) {
++        SPDLOG_ERROR("Vulkan: surface extent is zero ({}x{})", extent.width, extent.height);
++        return false;
++    }
++
++    uint32_t imageCount = capabilities.minImageCount + 1;
++    if (capabilities.maxImageCount > 0) {
++        imageCount = std::min(imageCount, capabilities.maxImageCount);
++    }
++
++    VkSwapchainCreateInfoKHR createInfo{};
++    createInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
++    createInfo.surface = surface;
++    createInfo.minImageCount = imageCount;
++    createInfo.imageFormat = chosenFormat.format;
++    createInfo.imageColorSpace = chosenFormat.colorSpace;
++    createInfo.imageExtent = extent;
++    createInfo.imageArrayLayers = 1;
++    createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++    createInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
++    createInfo.preTransform = capabilities.currentTransform;
++    createInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
++    createInfo.presentMode = chosenPresentMode;
++    createInfo.clipped = VK_TRUE;
++    createInfo.oldSwapchain = VK_NULL_HANDLE;
++
++    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
++    if (!Check(vkCreateSwapchainKHR(device, &createInfo, nullptr, &swapchain), "vkCreateSwapchainKHR")) {
++        return false;
++    }
++    mSwapchain = swapchain;
++    mSwapchainFormat = static_cast<uint32_t>(chosenFormat.format);
++    mSwapchainWidth = extent.width;
++    mSwapchainHeight = extent.height;
++
++    uint32_t swapchainImageCount = 0;
++    vkGetSwapchainImagesKHR(device, swapchain, &swapchainImageCount, nullptr);
++    std::vector<VkImage> images(swapchainImageCount);
++    vkGetSwapchainImagesKHR(device, swapchain, &swapchainImageCount, images.data());
++    mSwapchainImages.clear();
++    mSwapchainImageViews.clear();
++    for (VkImage image : images) {
++        VkImageViewCreateInfo viewInfo{};
++        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
++        viewInfo.image = image;
++        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
++        viewInfo.format = chosenFormat.format;
++        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
++        viewInfo.subresourceRange.levelCount = 1;
++        viewInfo.subresourceRange.layerCount = 1;
++        VkImageView view = VK_NULL_HANDLE;
++        if (!Check(vkCreateImageView(device, &viewInfo, nullptr, &view), "vkCreateImageView")) {
++            return false;
++        }
++        mSwapchainImages.push_back(image);
++        mSwapchainImageViews.push_back(view);
++    }
++    return !mSwapchainImages.empty();
++#else
++    return false;
++#endif
++}
++
++void GfxRenderingAPIVulkan::DestroySwapchain() {
++#if defined(__ANDROID__)
++    if (mDevice == nullptr) {
++        return;
++    }
++    VkDevice device = reinterpret_cast<VkDevice>(mDevice);
++    for (void* framebuffer : mFramebuffers) {
++        vkDestroyFramebuffer(device, reinterpret_cast<VkFramebuffer>(framebuffer), nullptr);
++    }
++    mFramebuffers.clear();
++    for (void* view : mSwapchainImageViews) {
++        vkDestroyImageView(device, reinterpret_cast<VkImageView>(view), nullptr);
++    }
++    mSwapchainImageViews.clear();
++    mSwapchainImages.clear();
++    if (mSwapchain != nullptr) {
++        vkDestroySwapchainKHR(device, reinterpret_cast<VkSwapchainKHR>(mSwapchain), nullptr);
++        mSwapchain = nullptr;
++    }
++#endif
++}
++
++bool GfxRenderingAPIVulkan::RecreateSwapchain() {
++#if defined(__ANDROID__)
++    vkDeviceWaitIdle(reinterpret_cast<VkDevice>(mDevice));
++    DestroySwapchain();
++    mSwapchainOutOfDate = false;
++    if (!CreateSwapchain() || !CreateFramebuffers()) {
++        SPDLOG_ERROR("Vulkan: swapchain recreation failed, backend stays inert");
++        mInitialized = false;
++        return false;
++    }
++    return true;
++#else
++    return false;
++#endif
++}
++
++bool GfxRenderingAPIVulkan::CreateRenderPassAndPipeline() {
++#if defined(__ANDROID__)
++    VkDevice device = reinterpret_cast<VkDevice>(mDevice);
++
++    VkAttachmentDescription colorAttachment{};
++    colorAttachment.format = static_cast<VkFormat>(mSwapchainFormat);
++    colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
++    colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
++    colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++    colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
++    colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
++    colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++    colorAttachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
++
++    VkAttachmentReference colorReference{};
++    colorReference.attachment = 0;
++    colorReference.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
++
++    VkSubpassDescription subpass{};
++    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
++    subpass.colorAttachmentCount = 1;
++    subpass.pColorAttachments = &colorReference;
++
++    VkSubpassDependency dependency{};
++    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
++    dependency.dstSubpass = 0;
++    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
++    dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
++    dependency.srcAccessMask = 0;
++    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
++
++    VkRenderPassCreateInfo renderPassInfo{};
++    renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
++    renderPassInfo.attachmentCount = 1;
++    renderPassInfo.pAttachments = &colorAttachment;
++    renderPassInfo.subpassCount = 1;
++    renderPassInfo.pSubpasses = &subpass;
++    renderPassInfo.dependencyCount = 1;
++    renderPassInfo.pDependencies = &dependency;
++
++    VkRenderPass renderPass = VK_NULL_HANDLE;
++    if (!Check(vkCreateRenderPass(device, &renderPassInfo, nullptr, &renderPass), "vkCreateRenderPass")) {
++        return false;
++    }
++    mRenderPass = renderPass;
++
++    VkPipelineLayoutCreateInfo layoutInfo{};
++    layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
++    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
++    if (!Check(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout")) {
++        return false;
++    }
++    mPipelineLayout = pipelineLayout;
++
++    auto createShaderModule = [device](const uint32_t* code, size_t wordCount) -> VkShaderModule {
++        VkShaderModuleCreateInfo moduleInfo{};
++        moduleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
++        moduleInfo.codeSize = wordCount * sizeof(uint32_t);
++        moduleInfo.pCode = code;
++        VkShaderModule module = VK_NULL_HANDLE;
++        if (vkCreateShaderModule(device, &moduleInfo, nullptr, &module) != VK_SUCCESS) {
++            return VK_NULL_HANDLE;
++        }
++        return module;
++    };
++    VkShaderModule vertexModule =
++        createShaderModule(kVertexShaderSpv, sizeof(kVertexShaderSpv) / sizeof(kVertexShaderSpv[0]));
++    VkShaderModule fragmentModule =
++        createShaderModule(kFragmentShaderSpv, sizeof(kFragmentShaderSpv) / sizeof(kFragmentShaderSpv[0]));
++    if (vertexModule == VK_NULL_HANDLE || fragmentModule == VK_NULL_HANDLE) {
++        SPDLOG_WARN("Vulkan: stage-1 shader module creation failed, continuing clear-only");
++        if (vertexModule != VK_NULL_HANDLE) {
++            vkDestroyShaderModule(device, vertexModule, nullptr);
++        }
++        if (fragmentModule != VK_NULL_HANDLE) {
++            vkDestroyShaderModule(device, fragmentModule, nullptr);
++        }
++        return true; // render pass + layout are enough for the clear loop
++    }
++
++    VkPipelineShaderStageCreateInfo stages[2]{};
++    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
++    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
++    stages[0].module = vertexModule;
++    stages[0].pName = "main";
++    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
++    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
++    stages[1].module = fragmentModule;
++    stages[1].pName = "main";
++
++    VkPipelineVertexInputStateCreateInfo vertexInput{};
++    vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
++
++    VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
++    inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
++    inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
++
++    VkPipelineViewportStateCreateInfo viewportState{};
++    viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
++    viewportState.viewportCount = 1;
++    viewportState.scissorCount = 1;
++
++    VkPipelineRasterizationStateCreateInfo rasterizer{};
++    rasterizer.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
++    rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
++    rasterizer.lineWidth = 1.0f;
++    rasterizer.cullMode = VK_CULL_MODE_NONE;
++    rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
++
++    VkPipelineMultisampleStateCreateInfo multisampling{};
++    multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
++    multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
++
++    VkPipelineColorBlendAttachmentState blendAttachment{};
++    blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
++                                     VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
++    VkPipelineColorBlendStateCreateInfo colorBlending{};
++    colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
++    colorBlending.attachmentCount = 1;
++    colorBlending.pAttachments = &blendAttachment;
++
++    VkDynamicState dynamicStates[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
++    VkPipelineDynamicStateCreateInfo dynamicState{};
++    dynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
++    dynamicState.dynamicStateCount = 2;
++    dynamicState.pDynamicStates = dynamicStates;
++
++    VkGraphicsPipelineCreateInfo pipelineInfo{};
++    pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
++    pipelineInfo.stageCount = 2;
++    pipelineInfo.pStages = stages;
++    pipelineInfo.pVertexInputState = &vertexInput;
++    pipelineInfo.pInputAssemblyState = &inputAssembly;
++    pipelineInfo.pViewportState = &viewportState;
++    pipelineInfo.pRasterizationState = &rasterizer;
++    pipelineInfo.pMultisampleState = &multisampling;
++    pipelineInfo.pColorBlendState = &colorBlending;
++    pipelineInfo.pDynamicState = &dynamicState;
++    pipelineInfo.layout = pipelineLayout;
++    pipelineInfo.renderPass = renderPass;
++    pipelineInfo.subpass = 0;
++
++    VkPipeline pipeline = VK_NULL_HANDLE;
++    VkResult pipelineResult =
++        vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline);
++    vkDestroyShaderModule(device, vertexModule, nullptr);
++    vkDestroyShaderModule(device, fragmentModule, nullptr);
++    if (pipelineResult != VK_SUCCESS) {
++        SPDLOG_WARN("Vulkan: stage-1 pipeline creation failed (VkResult {}), continuing clear-only",
++                    static_cast<int>(pipelineResult));
++        return true;
++    }
++    mPipeline = pipeline;
++    return true;
++#else
++    return false;
++#endif
++}
++
++bool GfxRenderingAPIVulkan::CreateFramebuffers() {
++#if defined(__ANDROID__)
++    VkDevice device = reinterpret_cast<VkDevice>(mDevice);
++    mFramebuffers.clear();
++    for (void* view : mSwapchainImageViews) {
++        VkImageView attachments[] = { reinterpret_cast<VkImageView>(view) };
++        VkFramebufferCreateInfo framebufferInfo{};
++        framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
++        framebufferInfo.renderPass = reinterpret_cast<VkRenderPass>(mRenderPass);
++        framebufferInfo.attachmentCount = 1;
++        framebufferInfo.pAttachments = attachments;
++        framebufferInfo.width = mSwapchainWidth;
++        framebufferInfo.height = mSwapchainHeight;
++        framebufferInfo.layers = 1;
++        VkFramebuffer framebuffer = VK_NULL_HANDLE;
++        if (!Check(vkCreateFramebuffer(device, &framebufferInfo, nullptr, &framebuffer), "vkCreateFramebuffer")) {
++            return false;
++        }
++        mFramebuffers.push_back(framebuffer);
++    }
++    return !mFramebuffers.empty();
++#else
++    return false;
++#endif
++}
++
++bool GfxRenderingAPIVulkan::CreateCommandObjects() {
++#if defined(__ANDROID__)
++    VkDevice device = reinterpret_cast<VkDevice>(mDevice);
++
++    VkCommandPoolCreateInfo poolInfo{};
++    poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
++    poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
++    poolInfo.queueFamilyIndex = mGraphicsQueueFamily;
++    VkCommandPool commandPool = VK_NULL_HANDLE;
++    if (!Check(vkCreateCommandPool(device, &poolInfo, nullptr, &commandPool), "vkCreateCommandPool")) {
++        return false;
++    }
++    mCommandPool = commandPool;
++
++    VkCommandBufferAllocateInfo allocateInfo{};
++    allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
++    allocateInfo.commandPool = commandPool;
++    allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
++    allocateInfo.commandBufferCount = 1;
++    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
++    if (!Check(vkAllocateCommandBuffers(device, &allocateInfo, &commandBuffer), "vkAllocateCommandBuffers")) {
++        return false;
++    }
++    mCommandBuffer = commandBuffer;
++
++    VkSemaphoreCreateInfo semaphoreInfo{};
++    semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
++    VkSemaphore imageAvailable = VK_NULL_HANDLE;
++    VkSemaphore renderFinished = VK_NULL_HANDLE;
++    if (!Check(vkCreateSemaphore(device, &semaphoreInfo, nullptr, &imageAvailable), "vkCreateSemaphore") ||
++        !Check(vkCreateSemaphore(device, &semaphoreInfo, nullptr, &renderFinished), "vkCreateSemaphore")) {
++        return false;
++    }
++    mImageAvailableSemaphore = imageAvailable;
++    mRenderFinishedSemaphore = renderFinished;
++
++    VkFenceCreateInfo fenceInfo{};
++    fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
++    fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
++    VkFence fence = VK_NULL_HANDLE;
++    if (!Check(vkCreateFence(device, &fenceInfo, nullptr, &fence), "vkCreateFence")) {
++        return false;
++    }
++    mInFlightFence = fence;
++    return true;
++#else
++    return false;
++#endif
++}
++
++void GfxRenderingAPIVulkan::DestroyAll() {
++#if defined(__ANDROID__)
++    if (mDevice != nullptr) {
++        VkDevice device = reinterpret_cast<VkDevice>(mDevice);
++        vkDeviceWaitIdle(device);
++        DestroySwapchain();
++        if (mPipeline != nullptr) {
++            vkDestroyPipeline(device, reinterpret_cast<VkPipeline>(mPipeline), nullptr);
++            mPipeline = nullptr;
++        }
++        if (mPipelineLayout != nullptr) {
++            vkDestroyPipelineLayout(device, reinterpret_cast<VkPipelineLayout>(mPipelineLayout), nullptr);
++            mPipelineLayout = nullptr;
++        }
++        if (mRenderPass != nullptr) {
++            vkDestroyRenderPass(device, reinterpret_cast<VkRenderPass>(mRenderPass), nullptr);
++            mRenderPass = nullptr;
++        }
++        if (mImageAvailableSemaphore != nullptr) {
++            vkDestroySemaphore(device, reinterpret_cast<VkSemaphore>(mImageAvailableSemaphore), nullptr);
++            mImageAvailableSemaphore = nullptr;
++        }
++        if (mRenderFinishedSemaphore != nullptr) {
++            vkDestroySemaphore(device, reinterpret_cast<VkSemaphore>(mRenderFinishedSemaphore), nullptr);
++            mRenderFinishedSemaphore = nullptr;
++        }
++        if (mInFlightFence != nullptr) {
++            vkDestroyFence(device, reinterpret_cast<VkFence>(mInFlightFence), nullptr);
++            mInFlightFence = nullptr;
++        }
++        if (mCommandPool != nullptr) {
++            vkDestroyCommandPool(device, reinterpret_cast<VkCommandPool>(mCommandPool), nullptr);
++            mCommandPool = nullptr;
++            mCommandBuffer = nullptr;
++        }
++        vkDestroyDevice(device, nullptr);
++        mDevice = nullptr;
++        mGraphicsQueue = nullptr;
++    }
++    if (mInstance != nullptr) {
++        VkInstance instance = reinterpret_cast<VkInstance>(mInstance);
++        if (mSurface != nullptr) {
++            vkDestroySurfaceKHR(instance, reinterpret_cast<VkSurfaceKHR>(mSurface), nullptr);
++            mSurface = nullptr;
++        }
++        vkDestroyInstance(instance, nullptr);
++        mInstance = nullptr;
++    }
++    mPhysicalDevice = nullptr;
++#endif
++    mInitialized = false;
++}
++
++// --- Stage-1 stubs: combiner / textures / framebuffer objects land later. ---
++
++void GfxRenderingAPIVulkan::UnloadShader(ShaderProgram*) {
++}
++
++void GfxRenderingAPIVulkan::LoadShader(ShaderProgram*) {
++}
++
++void GfxRenderingAPIVulkan::ClearShaderCache() {
++}
++
++ShaderProgram* GfxRenderingAPIVulkan::CreateAndLoadNewShader(uint64_t, uint64_t) {
++    return nullptr;
++}
++
++ShaderProgram* GfxRenderingAPIVulkan::LookupShader(uint64_t, uint64_t) {
++    return nullptr;
++}
++
++void GfxRenderingAPIVulkan::ShaderGetInfo(ShaderProgram*, uint8_t* numInputs, bool usedTextures[2]) {
++    if (numInputs != nullptr) {
++        *numInputs = 0;
++    }
++    if (usedTextures != nullptr) {
++        usedTextures[0] = false;
++        usedTextures[1] = false;
++    }
++}
++
++uint32_t GfxRenderingAPIVulkan::NewTexture() {
++    return mNextTextureId++;
++}
++
++void GfxRenderingAPIVulkan::SelectTexture(int, uint32_t) {
++}
++
++void GfxRenderingAPIVulkan::UploadTexture(const uint8_t*, uint32_t, uint32_t) {
++}
++
++void GfxRenderingAPIVulkan::SetSamplerParameters(int, bool, uint32_t, uint32_t) {
++}
++
++void GfxRenderingAPIVulkan::SetDepthTestAndMask(bool depth_test, bool z_upd) {
++    mCurrentDepthTest = depth_test ? 1 : 0;
++    mCurrentDepthMask = z_upd ? 1 : 0;
++}
++
++void GfxRenderingAPIVulkan::SetZmodeDecal(bool decal) {
++    mCurrentZmodeDecal = decal ? 1 : 0;
++}
++
++void GfxRenderingAPIVulkan::SetViewport(int, int, int, int) {
++}
++
++void GfxRenderingAPIVulkan::SetScissor(int, int, int, int) {
++}
++
++void GfxRenderingAPIVulkan::SetUseAlpha(bool) {
++}
++
++void GfxRenderingAPIVulkan::DrawTriangles(float[], size_t, size_t) {
++}
++
++int GfxRenderingAPIVulkan::CreateFramebuffer() {
++    return mNextFramebufferId++;
++}
++
++void GfxRenderingAPIVulkan::UpdateFramebufferParameters(int, uint32_t, uint32_t, uint32_t, bool, bool, bool, bool) {
++}
++
++void GfxRenderingAPIVulkan::StartDrawToFramebuffer(int, float) {
++}
++
++void GfxRenderingAPIVulkan::CopyFramebuffer(int, int, int, int, int, int, int, int, int, int) {
++}
++
++void GfxRenderingAPIVulkan::ClearFramebuffer(bool, bool) {
++    // The swapchain clear happens in PresentClearFrame() via the render
++    // pass load op; off-screen clears arrive with framebuffer objects.
++}
++
++void GfxRenderingAPIVulkan::ReadFramebufferToCPU(int, uint32_t, uint32_t, uint16_t* rgba16Buf) {
++    if (rgba16Buf != nullptr) {
++        // Callers expect a defined buffer even when readback is unsupported.
++        std::memset(rgba16Buf, 0, sizeof(uint16_t));
++    }
++}
++
++void GfxRenderingAPIVulkan::ResolveMSAAColorBuffer(int, int) {
++}
++
++std::unordered_map<std::pair<float, float>, uint16_t, hash_pair_ff>
++GfxRenderingAPIVulkan::GetPixelDepth(int, const std::set<std::pair<float, float>>&) {
++    return {};
++}
++
++void* GfxRenderingAPIVulkan::GetFramebufferTextureId(int) {
++    return nullptr;
++}
++
++void GfxRenderingAPIVulkan::SelectTextureFb(int) {
++}
++
++void GfxRenderingAPIVulkan::DeleteTexture(uint32_t) {
++}
++
++void GfxRenderingAPIVulkan::SetTextureFilter(FilteringMode mode) {
++    mFilterMode = mode;
++}
++
++FilteringMode GfxRenderingAPIVulkan::GetTextureFilter() {
++    return mFilterMode;
++}
++
++void GfxRenderingAPIVulkan::SetSrgbMode() {
++    mSrgbMode = true;
++}
++
++ImTextureID GfxRenderingAPIVulkan::GetTextureById(int) {
++    return ImTextureID{};
++}
++
++void GfxRenderingAPIVulkan::SetCurrentPrimDepth(float depth) {
++    mCurrentPrimDepth = depth;
++    mPrimDepthDirty = true;
++}
++
++} // namespace Fast

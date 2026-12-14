@@ -400,6 +400,47 @@ endif() # Host-only tools; Android packages their output and links Torch in-proc
 ################################################################################
 # Sub-projects
 ################################################################################
+# Vulkan stage-1 backend (graphics/vulkan-renderer): the backend lives in
+# libultraship/Fast3D next to OpenGL, but libultraship is a submodule, so
+# it is carried as a patch like the existing Android support patches and
+# applied here before the submodule is configured. Idempotent: a reverse
+# check detects an already-patched tree. Android-only by default; OpenGL
+# remains the default renderer and the fallback when Vulkan is unavailable.
+# See docs/VULKAN_RENDERER.md.
+if(ANDROID)
+    option(SOH_VULKAN_STAGE1 "Apply the Vulkan stage-1 backend patch to libultraship" ON)
+else()
+    option(SOH_VULKAN_STAGE1 "Apply the Vulkan stage-1 backend patch to libultraship" OFF)
+endif()
+if(SOH_VULKAN_STAGE1)
+    find_package(Git QUIET)
+    set(SOH_VULKAN_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/CMake/patches/libultraship-vulkan-stage1.patch")
+    if(GIT_FOUND AND EXISTS "${SOH_VULKAN_PATCH}" AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libultraship/src/fast")
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_SOURCE_DIR}/libultraship"
+                    apply --reverse --check "${SOH_VULKAN_PATCH}"
+            RESULT_VARIABLE SOH_VULKAN_ALREADY_APPLIED
+            OUTPUT_QUIET ERROR_QUIET)
+        if(NOT SOH_VULKAN_ALREADY_APPLIED EQUAL 0)
+            execute_process(
+                COMMAND "${GIT_EXECUTABLE}" -C "${CMAKE_CURRENT_SOURCE_DIR}/libultraship"
+                        apply "${SOH_VULKAN_PATCH}"
+                RESULT_VARIABLE SOH_VULKAN_APPLY_RESULT
+                OUTPUT_VARIABLE SOH_VULKAN_APPLY_OUTPUT
+                ERROR_VARIABLE SOH_VULKAN_APPLY_ERROR)
+            if(NOT SOH_VULKAN_APPLY_RESULT EQUAL 0)
+                message(FATAL_ERROR
+                    "Vulkan stage-1 patch does not apply to this libultraship checkout. "
+                    "It targets the ports.3 submodule (da6daf1) after the Android patches.\n"
+                    "${SOH_VULKAN_APPLY_OUTPUT}${SOH_VULKAN_APPLY_ERROR}")
+            endif()
+            message(STATUS "Applied Vulkan stage-1 backend patch to libultraship")
+        endif()
+    else()
+        message(WARNING "SOH_VULKAN_STAGE1 is ON but git/patch/libultraship is missing; "
+                        "building OpenGL-only")
+    endif()
+endif()
 add_subdirectory(libultraship ${CMAKE_BINARY_DIR}/libultraship SYSTEM)
 if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
