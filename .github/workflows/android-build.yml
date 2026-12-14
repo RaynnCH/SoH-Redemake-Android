@@ -1,0 +1,107 @@
+name: Android Build
+
+# Android-only build for the linkzenic 9.3.2-ports basis.
+# No repository secrets needed: the APK is signed with a keystore that is
+# generated once and cached, so later builds install over earlier ones.
+# Adapted from Shipwright-Android's android-build.yml: the old
+# "Apply Android engine support" patch step is dropped because this basis
+# has no CMake/patches directory (the support is already in the tree),
+# and soh.o2r generation follows this basis' own android-test-apk.yml.
+on:
+  push:
+    branches: [main, "build/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: armv64
+            abi: arm64-v8a
+            artifact: soh-redemake-android-armv64-apk
+    runs-on: ubuntu-24.04
+    container:
+      image: djvdw7f2ro/android-builder-soh:v1.0.4
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Write local.properties
+        run: |
+          echo "sdk.dir=${ANDROID_SDK_ROOT}" > Android/local.properties
+          echo "ndk.dir=${ANDROID_NDK_HOME}" >> Android/local.properties
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('Android/**/*.gradle', 'Android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
+      - name: Install host build dependencies
+        run: |
+          apt-get update
+          apt-get install -y $(cat .github/workflows/apt-deps.txt)
+
+      - name: Generate soh.o2r
+        run: |
+          cmake -S . -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-linux --target GenerateSohOtr --parallel
+          test -s soh/soh.o2r
+          cp soh/soh.o2r Android/app/src/main/assets/soh.o2r
+
+      - name: Restore signing keystore
+        id: keystore-cache
+        uses: actions/cache@v4
+        with:
+          path: ci-release.jks
+          key: ci-keystore-v1
+
+      - name: Create signing keystore
+        if: steps.keystore-cache.outputs.cache-hit != 'true'
+        run: |
+          keytool -genkeypair -v -keystore ci-release.jks -alias soh -keyalg RSA -keysize 2048 \
+            -validity 10000 -storepass android -keypass android -dname "CN=SOH CI"
+
+      - name: Build APK
+        env:
+          GIT_TAG: build-${{ github.run_number }}
+          ABI: ${{ matrix.abi }}
+        run: |
+          cd Android && ./gradlew assembleRelease \
+            -PsohAbis=${{ matrix.abi }} \
+            -PstoreFile=$GITHUB_WORKSPACE/ci-release.jks \
+            -PstorePassword=android \
+            -PkeyAlias=soh \
+            -PkeyPassword=android
+
+      - name: Prepare APK
+        run: |
+          APK=$(find Android/app/build/outputs/apk/release -name '*.apk' | head -1)
+          test -n "$APK"
+          cp "$APK" ${{ matrix.artifact }}.apk
+          sha256sum ${{ matrix.artifact }}.apk > ${{ matrix.artifact }}.apk.sha256
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}.apk
+            ${{ matrix.artifact }}.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
