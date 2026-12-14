@@ -408,9 +408,9 @@ endif() # Host-only tools; Android packages their output and links Torch in-proc
 # remains the default renderer and the fallback when Vulkan is unavailable.
 # See docs/VULKAN_RENDERER.md.
 if(ANDROID)
-    option(SOH_VULKAN_STAGE1 "Apply the Vulkan stage-1 backend patch to libultraship" ON)
+    option(SOH_VULKAN_STAGE1 "Apply the Vulkan backend patch to libultraship" ON)
 else()
-    option(SOH_VULKAN_STAGE1 "Apply the Vulkan stage-1 backend patch to libultraship" OFF)
+    option(SOH_VULKAN_STAGE1 "Apply the Vulkan backend patch to libultraship" OFF)
 endif()
 if(SOH_VULKAN_STAGE1)
     find_package(Git QUIET)
@@ -430,11 +430,11 @@ if(SOH_VULKAN_STAGE1)
                 ERROR_VARIABLE SOH_VULKAN_APPLY_ERROR)
             if(NOT SOH_VULKAN_APPLY_RESULT EQUAL 0)
                 message(FATAL_ERROR
-                    "Vulkan stage-1 patch does not apply to this libultraship checkout. "
+                    "Vulkan backend patch does not apply to this libultraship checkout. "
                     "It targets the ports.3 submodule (da6daf1) after the Android patches.\n"
                     "${SOH_VULKAN_APPLY_OUTPUT}${SOH_VULKAN_APPLY_ERROR}")
             endif()
-            message(STATUS "Applied Vulkan stage-1 backend patch to libultraship")
+            message(STATUS "Applied Vulkan backend patch to libultraship")
         endif()
     else()
         message(WARNING "SOH_VULKAN_STAGE1 is ON but git/patch/libultraship is missing; "
