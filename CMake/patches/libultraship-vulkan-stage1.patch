@@ -36,7 +36,7 @@ diff --git a/include/fast/backends/gfx_sdl.h b/include/fast/backends/gfx_sdl.h
    private:
      void SetFullscreenImpl(bool on, bool call_callback);
      void HandleSingleEvent(SDL_Event& event);
-@@ -52,7 +61,8 @@
+@@ -52,10 +61,11 @@
      void OnMouseButtonUp(int btn) const;
      void SyncFramerateWithTime() const;
  
@@ -44,8 +44,13 @@ diff --git a/include/fast/backends/gfx_sdl.h b/include/fast/backends/gfx_sdl.h
 +    SDL_Window* mWnd = nullptr;
 +    bool mUseVulkan = false;
      SDL_Rect mCursorClip;
-     SDL_GLContext mCtx;
-     SDL_Renderer* mRenderer;
+-    SDL_GLContext mCtx;
+-    SDL_Renderer* mRenderer;
++    SDL_GLContext mCtx = nullptr;
++    SDL_Renderer* mRenderer = nullptr;
+     int mSdlToLusTable[512];
+     float mMouseWheelX = 0.0f;
+     float mMouseWheelY = 0.0f;
 diff --git a/src/fast/Fast3dWindow.cpp b/src/fast/Fast3dWindow.cpp
 --- a/src/fast/Fast3dWindow.cpp
 +++ b/src/fast/Fast3dWindow.cpp
@@ -71,7 +76,39 @@ diff --git a/src/fast/Fast3dWindow.cpp b/src/fast/Fast3dWindow.cpp
  }
  
  Fast3dWindow::Fast3dWindow(std::shared_ptr<Ship::Gui> gui)
-@@ -143,16 +151,30 @@
+@@ -101,6 +109,31 @@
+         Ship::Context::GetRawInstance()->GetConfig()->GetInt("Shortcuts.MouseCapture", Ship::KbScancode::LUS_KB_F2));
+ 
+     InitWindowManager();
++    if (GetWindowBackend() == WindowBackend::FAST3D_SDL_VULKAN) {
++        // Trial-init the Vulkan window+renderer before the interpreter
++        // adopts them. On failure (driver/surface/swapchain), tear both
++        // down and continue this same session on OpenGL instead of
++        // force-closing or running with an inert renderer. The saved
++        // backend is reset to OpenGL so the next launch does not retry
++        // a broken Vulkan path; the user can re-select Vulkan later.
++        // On success the interpreter re-calls Init() on both, which are
++        // guarded no-ops once initialized.
++        mWindowManagerApi->Init(Ship::Context::GetRawInstance()->GetName().c_str(), "Vulkan", isFullscreen, width,
++                                height, posX, posY);
++        mRenderingApi->Init();
++        if (!static_cast<GfxRenderingAPIVulkan*>(mRenderingApi)->IsInitialized()) {
++            SPDLOG_ERROR("Vulkan init failed on this device, falling back to OpenGL for this session");
++            mWindowManagerApi->Destroy();
++            delete mRenderingApi;
++            delete mWindowManagerApi;
++            mRenderingApi = nullptr;
++            mWindowManagerApi = nullptr;
++            SetWindowBackend(WindowBackend::FAST3D_SDL_OPENGL);
++            Ship::Context::GetRawInstance()->GetConfig()->Save();
++            mRenderingApi = new GfxRenderingAPIOGL();
++            mWindowManagerApi = new GfxWindowBackendSDL2();
++        }
++    }
+     mGfxDebugger = std::make_shared<GfxDebugger>();
+     mInterpreter->SetGfxDebugger(mGfxDebugger);
+     mInterpreter->Init(mWindowManagerApi, mRenderingApi, Ship::Context::GetRawInstance()->GetName().c_str(),
+@@ -143,16 +176,30 @@
              mRenderingApi = new GfxRenderingAPIDX11(static_cast<GfxWindowBackendDXGI*>(mWindowManagerApi));
              break;
  #endif
@@ -108,7 +145,7 @@ diff --git a/src/fast/Fast3dWindow.cpp b/src/fast/Fast3dWindow.cpp
              break;
  #endif
          default:
-@@ -401,6 +423,8 @@
+@@ -401,6 +448,8 @@
              return "OpenGL";
          case WindowBackend::FAST3D_SDL_METAL:
              return "Metal";
@@ -120,15 +157,28 @@ diff --git a/src/fast/Fast3dWindow.cpp b/src/fast/Fast3dWindow.cpp
 diff --git a/src/fast/backends/gfx_sdl2.cpp b/src/fast/backends/gfx_sdl2.cpp
 --- a/src/fast/backends/gfx_sdl2.cpp
 +++ b/src/fast/backends/gfx_sdl2.cpp
-@@ -34,6 +34,7 @@
+@@ -34,6 +34,8 @@
  #include <SDL2/SDL.h>
  #define GL_GLEXT_PROTOTYPES 1
  #include <SDL2/SDL_opengles2.h>
 +#include <SDL2/SDL_vulkan.h>
++#include <spdlog/spdlog.h>
  #endif
  
  #include "ship/window/gui/Gui.h"
-@@ -331,10 +332,11 @@
+@@ -319,6 +321,11 @@
+ 
+ void GfxWindowBackendSDL2::Init(const char* gameName, const char* gfxApiName, bool startFullScreen, uint32_t width,
+                                 uint32_t height, int32_t posX, int32_t posY) {
++    if (mWnd != nullptr) {
++        // Already initialized (Vulkan trial init in Fast3dWindow::Init,
++        // then the interpreter calls Init again): keep the live window.
++        return;
++    }
+     mWindowWidth = width;
+     mWindowHeight = height;
+ 
+@@ -331,10 +338,11 @@
  
      SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
  
@@ -141,7 +191,7 @@ diff --git a/src/fast/backends/gfx_sdl2.cpp b/src/fast/backends/gfx_sdl2.cpp
  #endif
  
      if (use_opengl) {
-@@ -379,7 +381,9 @@
+@@ -379,13 +387,47 @@
      Uint32 flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
  #endif
  
@@ -152,7 +202,45 @@ diff --git a/src/fast/backends/gfx_sdl2.cpp b/src/fast/backends/gfx_sdl2.cpp
          flags = flags | SDL_WINDOW_OPENGL;
      } else {
          flags = flags | SDL_WINDOW_METAL;
-@@ -404,7 +408,18 @@
+     }
+ 
++    if (mUseVulkan) {
++        // Explicit loader load so a missing/broken Vulkan driver is a
++        // logged, recoverable failure here instead of a null window
++        // dereferenced further down (there was no null check at all).
++        if (SDL_Vulkan_LoadLibrary(nullptr) != 0) {
++            SPDLOG_ERROR("Vulkan: SDL_Vulkan_LoadLibrary failed: {}", SDL_GetError());
++            if (auto logger = spdlog::default_logger()) {
++                logger->flush();
++            }
++            return;
++        }
++        SPDLOG_INFO("Vulkan: SDL Vulkan loader ok, creating Vulkan window {}x{}", mWindowWidth, mWindowHeight);
++        if (auto logger = spdlog::default_logger()) {
++            logger->flush();
++        }
++    }
+     mWnd = SDL_CreateWindow(title, posX, posY, mWindowWidth, mWindowHeight, flags);
++    if (mWnd == nullptr) {
++        SPDLOG_ERROR("SDL_CreateWindow failed ({}): {}", gfxApiName, SDL_GetError());
++        if (auto logger = spdlog::default_logger()) {
++            logger->flush();
++        }
++        return;
++    }
++    if (mUseVulkan) {
++        int drawableWidth = 0;
++        int drawableHeight = 0;
++        SDL_Vulkan_GetDrawableSize(mWnd, &drawableWidth, &drawableHeight);
++        SPDLOG_INFO("Vulkan: SDL window created, drawable {}x{}", drawableWidth, drawableHeight);
++        if (auto logger = spdlog::default_logger()) {
++            logger->flush();
++        }
++    }
+ #ifdef _WIN32
+     // Get Windows window handle and use it to subclass the window procedure.
+     // Needed to circumvent SDLs DPI scaling problems under windows (original does only scale *sometimes*).
+@@ -404,7 +446,18 @@
          posY = 100;
      }
  
@@ -172,7 +260,7 @@ diff --git a/src/fast/backends/gfx_sdl2.cpp b/src/fast/backends/gfx_sdl2.cpp
          SDL_GL_GetDrawableSize(mWnd, &mWindowWidth, &mWindowHeight);
  
          if (startFullScreen) {
-@@ -525,10 +540,17 @@
+@@ -525,10 +578,17 @@
  }
  
  void GfxWindowBackendSDL2::GetDimensions(uint32_t* width, uint32_t* height, int32_t* posX, int32_t* posY) {
@@ -192,7 +280,7 @@ diff --git a/src/fast/backends/gfx_sdl2.cpp b/src/fast/backends/gfx_sdl2.cpp
  #endif
      SDL_GetWindowPosition(mWnd, static_cast<int*>(posX), static_cast<int*>(posY));
  }
-@@ -747,7 +769,9 @@
+@@ -747,7 +807,9 @@
      }
  
      SyncFramerateWithTime();
@@ -203,7 +291,7 @@ diff --git a/src/fast/backends/gfx_sdl2.cpp b/src/fast/backends/gfx_sdl2.cpp
  }
  
  void GfxWindowBackendSDL2::SwapBuffersEnd() {
-@@ -783,7 +807,9 @@
+@@ -783,9 +845,15 @@
  
  void GfxWindowBackendSDL2::Destroy() {
      // TODO: destroy _any_ resources used by SDL
@@ -212,12 +300,59 @@ diff --git a/src/fast/backends/gfx_sdl2.cpp b/src/fast/backends/gfx_sdl2.cpp
 +        SDL_GL_DeleteContext(mCtx);
 +    }
      SDL_DestroyWindow(mWnd);
-     SDL_DestroyRenderer(mRenderer);
+-    SDL_DestroyRenderer(mRenderer);
++    mWnd = nullptr;
++    if (mRenderer != nullptr) {
++        SDL_DestroyRenderer(mRenderer);
++        mRenderer = nullptr;
++    }
      SDL_Quit();
+ }
+ 
 diff --git a/src/fast/Fast3dGui.cpp b/src/fast/Fast3dGui.cpp
 --- a/src/fast/Fast3dGui.cpp
 +++ b/src/fast/Fast3dGui.cpp
-@@ -168,6 +168,16 @@
+@@ -46,7 +46,17 @@
+ }
+ 
+ void Fast3dGui::Init(GuiWindowInitData windowImpl) {
++    static bool sGuiInitialized = false;
+     mImpl = windowImpl;
++    if (sGuiInitialized) {
++        // Second Init after a Vulkan->OpenGL fallback in the same
++        // session: the ImGui context/fonts already exist, only the
++        // window-manager and renderer backends need (re)binding.
++        ImGuiWMInit();
++        ImGuiBackendInit();
++        return;
++    }
++    sGuiInitialized = true;
+     Gui::Init();
+ }
+ 
+@@ -69,6 +79,7 @@
+     switch (mImpl.Backend) {
+         case WindowBackend::FAST3D_SDL_OPENGL:
+         case WindowBackend::FAST3D_SDL_METAL:
++        case WindowBackend::FAST3D_SDL_VULKAN:
+             ImGui_ImplSDL2_ProcessEvent(static_cast<const SDL_Event*>(event.Sdl.Event));
+ #if defined(__ANDROID__) || defined(__IOS__)
+             Ship::Mobile::ImGuiProcessEvent(ImGui::GetIO().WantTextInput);
+@@ -93,6 +104,13 @@
+                 SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+             }
+             ImGui_ImplSDL2_InitForOpenGL(static_cast<SDL_Window*>(mImpl.Opengl.Window), mImpl.Opengl.Context);
++            break;
++        case WindowBackend::FAST3D_SDL_VULKAN:
++            // Platform backend only (input/display size); the Vulkan
++            // renderer backend for ImGui draw data is still stage 3.
++            // Without this, ImGui IO display size stayed 0x0.
++            SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
++            ImGui_ImplSDL2_InitForVulkan(static_cast<SDL_Window*>(mImpl.Opengl.Window));
+             break;
+ #if __APPLE__
+         case WindowBackend::FAST3D_SDL_METAL:
+@@ -168,6 +186,16 @@
                                  static_cast<ID3D11DeviceContext*>(mImpl.Dx11.DeviceContext));
              break;
  #endif
@@ -234,6 +369,14 @@ diff --git a/src/fast/Fast3dGui.cpp b/src/fast/Fast3dGui.cpp
          default:
              break;
      }
+@@ -225,6 +253,7 @@
+     switch (mImpl.Backend) {
+         case WindowBackend::FAST3D_SDL_OPENGL:
+         case WindowBackend::FAST3D_SDL_METAL:
++        case WindowBackend::FAST3D_SDL_VULKAN:
+             ImGui_ImplSDL2_NewFrame();
+             break;
+ #ifdef ENABLE_DX11
 diff --git a/src/fast/CMakeLists.txt b/src/fast/CMakeLists.txt
 --- a/src/fast/CMakeLists.txt
 +++ b/src/fast/CMakeLists.txt
@@ -1375,7 +1518,7 @@ diff --git a/src/fast/backends/gfx_vulkan.cpp b/src/fast/backends/gfx_vulkan.cpp
 new file mode 100644
 --- /dev/null
 +++ b/src/fast/backends/gfx_vulkan.cpp
-@@ -0,0 +1,1895 @@
+@@ -0,0 +1,2055 @@
 +#include "fast/backends/gfx_vulkan.h"
 +
 +// gfx_sdl.h uses SDL types (SDL_Event, SDL_Rect, ...) without including
@@ -1420,9 +1563,57 @@ new file mode 100644
 +bool Check(VkResult result, const char* what) {
 +    if (result != VK_SUCCESS) {
 +        SPDLOG_ERROR("Vulkan: {} failed (VkResult {})", what, static_cast<int>(result));
++        if (auto logger = spdlog::default_logger()) {
++            logger->flush();
++        }
 +        return false;
 +    }
 +    return true;
++}
++
++// The file logger is async: without an explicit flush a native crash in
++// the driver can swallow every Vulkan line queued so far (observed on
++// device: sessions died after ArchiveManager with zero Vulkan lines).
++// Flush after each init step so the log always shows how far we got.
++void VulkanStepLog(const char* step) {
++    SPDLOG_INFO("Vulkan: {}", step);
++    if (auto logger = spdlog::default_logger()) {
++        logger->flush();
++    }
++}
++
++bool HasInstanceExtension(const char* name) {
++    uint32_t count = 0;
++    if (vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr) != VK_SUCCESS || count == 0) {
++        return false;
++    }
++    std::vector<VkExtensionProperties> extensions(count);
++    if (vkEnumerateInstanceExtensionProperties(nullptr, &count, extensions.data()) != VK_SUCCESS) {
++        return false;
++    }
++    for (const auto& extension : extensions) {
++        if (std::strcmp(extension.extensionName, name) == 0) {
++            return true;
++        }
++    }
++    return false;
++}
++
++bool HasDeviceExtension(VkPhysicalDevice device, const char* name) {
++    uint32_t count = 0;
++    if (vkEnumerateDeviceExtensionProperties(device, nullptr, &count, nullptr) != VK_SUCCESS || count == 0) {
++        return false;
++    }
++    std::vector<VkExtensionProperties> extensions(count);
++    if (vkEnumerateDeviceExtensionProperties(device, nullptr, &count, extensions.data()) != VK_SUCCESS) {
++        return false;
++    }
++    for (const auto& extension : extensions) {
++        if (std::strcmp(extension.extensionName, name) == 0) {
++            return true;
++        }
++    }
++    return false;
 +}
 +
 +struct TextureVk {
@@ -1665,6 +1856,19 @@ new file mode 100644
 +
 +bool Vulkan_IsSupported() {
 +#if defined(__ANDROID__)
++    // A bare instance + graphics queue is not enough: without the surface
++    // extensions SDL cannot create a VkSurfaceKHR and without
++    // VK_KHR_swapchain there is nothing to present to. Require all three
++    // here so such devices never offer Vulkan and a saved selection
++    // falls back to OpenGL instead of dying during window/renderer init.
++    if (!HasInstanceExtension(VK_KHR_SURFACE_EXTENSION_NAME) ||
++        !HasInstanceExtension(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) {
++        SPDLOG_WARN("Vulkan: surface extensions missing, Vulkan not offered (OpenGL fallback)");
++        if (auto logger = spdlog::default_logger()) {
++            logger->flush();
++        }
++        return false;
++    }
 +    VkApplicationInfo appInfo{};
 +    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
 +    appInfo.pApplicationName = "Ship of Harkinian";
@@ -1690,7 +1894,14 @@ new file mode 100644
 +                std::vector<VkQueueFamilyProperties> families(familyCount);
 +                vkGetPhysicalDeviceQueueFamilyProperties(device, &familyCount, families.data());
 +                for (const auto& family : families) {
-+                    if ((family.queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0) {
++                    if ((family.queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0 &&
++                        HasDeviceExtension(device, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
++                        VkPhysicalDeviceProperties properties{};
++                        vkGetPhysicalDeviceProperties(device, &properties);
++                        SPDLOG_INFO("Vulkan: probe ok, device '{}' api {}.{}.{} driver {:#x}",
++                                    properties.deviceName, VK_VERSION_MAJOR(properties.apiVersion),
++                                    VK_VERSION_MINOR(properties.apiVersion),
++                                    VK_VERSION_PATCH(properties.apiVersion), properties.driverVersion);
 +                        supported = true;
 +                        break;
 +                    }
@@ -1703,6 +1914,12 @@ new file mode 100644
 +    }
 +
 +    vkDestroyInstance(instance, nullptr);
++    if (!supported) {
++        SPDLOG_WARN("Vulkan: no graphics device with VK_KHR_swapchain, Vulkan not offered (OpenGL fallback)");
++    }
++    if (auto logger = spdlog::default_logger()) {
++        logger->flush();
++    }
 +    return supported;
 +#else
 +    return false;
@@ -1734,22 +1951,51 @@ new file mode 100644
 +
 +void GfxRenderingAPIVulkan::Init() {
 +#if defined(__ANDROID__)
-+    if (mWindowBackend == nullptr || mWindowBackend->GetSDLWindow() == nullptr) {
-+        SPDLOG_ERROR("Vulkan: no SDL window, backend stays inert");
++    if (mInitialized) {
 +        return;
 +    }
-+    if (!CreateInstance() || !PickPhysicalDevice() || !CreateLogicalDevice() || !CreateSwapchain() ||
-+        !CreateRenderPass() || !CreateFramebuffers() || !CreateCommandObjects() || !CreateStage2Objects()) {
-+        SPDLOG_ERROR("Vulkan: stage-2 initialisation failed, backend stays inert. "
-+                     "Set Window.Backend.Id back to 2 (OpenGL) in the config to recover.");
-+        DestroyAll();
++    VulkanStepLog("init start");
++    if (mWindowBackend == nullptr || mWindowBackend->GetSDLWindow() == nullptr ||
++        !mWindowBackend->IsVulkanWindow()) {
++        SPDLOG_ERROR("Vulkan: no Vulkan SDL window, init aborted (caller falls back to OpenGL)");
++        if (auto logger = spdlog::default_logger()) {
++            logger->flush();
++        }
 +        return;
++    }
++    struct Step {
++        const char* name;
++        bool (GfxRenderingAPIVulkan::*fn)();
++    };
++    const Step steps[] = {
++        { "create instance+surface", &GfxRenderingAPIVulkan::CreateInstance },
++        { "pick physical device", &GfxRenderingAPIVulkan::PickPhysicalDevice },
++        { "create logical device", &GfxRenderingAPIVulkan::CreateLogicalDevice },
++        { "create swapchain", &GfxRenderingAPIVulkan::CreateSwapchain },
++        { "create render pass", &GfxRenderingAPIVulkan::CreateRenderPass },
++        { "create framebuffers", &GfxRenderingAPIVulkan::CreateFramebuffers },
++        { "create command objects", &GfxRenderingAPIVulkan::CreateCommandObjects },
++        { "create stage-2 objects", &GfxRenderingAPIVulkan::CreateStage2Objects },
++    };
++    for (const auto& step : steps) {
++        VulkanStepLog(step.name);
++        if (!(this->*step.fn)()) {
++            SPDLOG_ERROR("Vulkan: init failed at step '{}', caller falls back to OpenGL", step.name);
++            if (auto logger = spdlog::default_logger()) {
++                logger->flush();
++            }
++            DestroyAll();
++            return;
++        }
 +    }
 +    mInitialized = true;
 +    SPDLOG_INFO("Vulkan: stage-2 backend ready ({}x{}, {} swapchain images, depth format {}). "
 +                "Combiner/textures/depth/blending active; framebuffer objects and ImGui are stage 3.",
 +                mSwapchainWidth, mSwapchainHeight, mSwapchainImages.size(),
 +                static_cast<int>(mImpl->depthFormat));
++    if (auto logger = spdlog::default_logger()) {
++        logger->flush();
++    }
 +#endif
 +}
 +
@@ -1777,6 +2023,12 @@ new file mode 100644
 +    if (!SDL_Vulkan_GetInstanceExtensions(window, &extensionCount, extensions.data())) {
 +        SPDLOG_ERROR("Vulkan: SDL_Vulkan_GetInstanceExtensions failed: {}", SDL_GetError());
 +        return false;
++    }
++    for (unsigned int i = 0; i < extensionCount; i++) {
++        SPDLOG_INFO("Vulkan: SDL instance extension {}", extensions[i]);
++    }
++    if (auto logger = spdlog::default_logger()) {
++        logger->flush();
 +    }
 +
 +    VkApplicationInfo appInfo{};
@@ -1830,7 +2082,8 @@ new file mode 100644
 +        for (uint32_t i = 0; i < familyCount; i++) {
 +            VkBool32 presentSupport = VK_FALSE;
 +            vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface, &presentSupport);
-+            if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0 && presentSupport == VK_TRUE) {
++            if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0 && presentSupport == VK_TRUE &&
++                HasDeviceExtension(device, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
 +                VkPhysicalDeviceProperties properties{};
 +                vkGetPhysicalDeviceProperties(device, &properties);
 +                SPDLOG_INFO("Vulkan: using physical device '{}' (queue family {})", properties.deviceName, i);
@@ -1840,13 +2093,26 @@ new file mode 100644
 +
 +                const VkFormat depthCandidates[] = { VK_FORMAT_D32_SFLOAT, VK_FORMAT_D24_UNORM_S8_UINT,
 +                                                     VK_FORMAT_D16_UNORM };
++                bool depthFound = false;
 +                for (VkFormat format : depthCandidates) {
 +                    VkFormatProperties formatProps{};
 +                    vkGetPhysicalDeviceFormatProperties(device, format, &formatProps);
 +                    if ((formatProps.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0) {
 +                        mImpl->depthFormat = format;
++                        depthFound = true;
 +                        break;
 +                    }
++                }
++                if (!depthFound) {
++                    SPDLOG_ERROR("Vulkan: no supported depth format on '{}'", properties.deviceName);
++                    return false;
++                }
++                SPDLOG_INFO("Vulkan: device '{}' api {}.{}.{} driver {:#x} depth format {}",
++                            properties.deviceName, VK_VERSION_MAJOR(properties.apiVersion),
++                            VK_VERSION_MINOR(properties.apiVersion), VK_VERSION_PATCH(properties.apiVersion),
++                            properties.driverVersion, static_cast<int>(mImpl->depthFormat));
++                if (auto logger = spdlog::default_logger()) {
++                    logger->flush();
 +                }
 +                return true;
 +            }
@@ -1931,6 +2197,33 @@ new file mode 100644
 +        }
 +    }
 +
++    if ((capabilities.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) == 0) {
++        SPDLOG_ERROR("Vulkan: surface does not support color-attachment swapchain images (usage {:#x})",
++                     static_cast<uint32_t>(capabilities.supportedUsageFlags));
++        return false;
++    }
++    // OPAQUE is not guaranteed; requesting an unsupported composite alpha
++    // is invalid usage some drivers crash on instead of erroring.
++    VkCompositeAlphaFlagBitsKHR compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
++    if ((capabilities.supportedCompositeAlpha & compositeAlpha) == 0) {
++        const VkCompositeAlphaFlagBitsKHR alphaCandidates[] = { VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
++                                                                VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
++                                                                VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR };
++        bool alphaFound = false;
++        for (VkCompositeAlphaFlagBitsKHR candidate : alphaCandidates) {
++            if ((capabilities.supportedCompositeAlpha & candidate) != 0) {
++                compositeAlpha = candidate;
++                alphaFound = true;
++                break;
++            }
++        }
++        if (!alphaFound) {
++            SPDLOG_ERROR("Vulkan: no supported composite alpha (mask {:#x})",
++                         static_cast<uint32_t>(capabilities.supportedCompositeAlpha));
++            return false;
++        }
++    }
++
 +    VkExtent2D extent = capabilities.currentExtent;
 +    if (extent.width == UINT32_MAX) {
 +        int drawableWidth = 0;
@@ -1941,9 +2234,19 @@ new file mode 100644
 +        extent.height = std::clamp(static_cast<uint32_t>(std::max(drawableHeight, 1)),
 +                                   capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
 +    }
++    extent.width = std::clamp(extent.width, capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
++    extent.height =
++        std::clamp(extent.height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
 +    if (extent.width == 0 || extent.height == 0) {
 +        SPDLOG_ERROR("Vulkan: surface extent is zero ({}x{})", extent.width, extent.height);
 +        return false;
++    }
++    SPDLOG_INFO("Vulkan: swapchain {}x{} format {} present {} images {}..{} alpha {} transform {:#x}", extent.width,
++                extent.height, static_cast<int>(chosenFormat.format), static_cast<int>(chosenPresentMode),
++                capabilities.minImageCount, capabilities.maxImageCount, static_cast<int>(compositeAlpha),
++                static_cast<uint32_t>(capabilities.currentTransform));
++    if (auto logger = spdlog::default_logger()) {
++        logger->flush();
 +    }
 +
 +    uint32_t imageCount = capabilities.minImageCount + 1;
@@ -1962,7 +2265,7 @@ new file mode 100644
 +    createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 +    createInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 +    createInfo.preTransform = capabilities.currentTransform;
-+    createInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
++    createInfo.compositeAlpha = compositeAlpha;
 +    createInfo.presentMode = chosenPresentMode;
 +    createInfo.clipped = VK_TRUE;
 +    createInfo.oldSwapchain = VK_NULL_HANDLE;
