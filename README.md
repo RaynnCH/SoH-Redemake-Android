@@ -6,6 +6,16 @@
 
 If you're having any trouble after reading through this `README`, feel free to ask for help in the Support text channels. Please keep in mind that we do not condone piracy.
 
+## Android (SoH Redemake)
+
+Paket Android repo ini adalah `com.raynnch.soh` (build debug:
+`com.raynnch.soh.localtest`). Folder data di storage bersama adalah
+`/storage/emulated/0/SOHR` (debug: `/storage/emulated/0/SOHR-Test`).
+Pada jalan pertama, data lama dari folder `/storage/emulated/0/SOH`
+(save, mod, `shipofharkinian.json`, `oot.o2r`/`oot-mq.o2r`, ROM) disalin
+ke `SOHR` tanpa menimpa file yang sudah ada; folder `SOH` lama ditinggal
+apa adanya, tidak dihapus dan tidak disinkronkan lagi sesudahnya.
+
 # Quick Start
 
 The Ship does not include any copyrighted assets.  You are required to provide a supported copy of the game.

@@ -74,10 +74,13 @@ public class MainActivity extends SDLActivity{
     private volatile boolean mIsAiming = false;
     private static final int COPY_BUFFER_SIZE = 65536;
     private static final int RUMBLE_MAX_DURATION_MS = 5000;
-    private static final String DATA_FOLDER_NAME = BuildConfig.DEBUG ? "SOH93-Test" : "SOH";
+    private static final String DATA_FOLDER_NAME = BuildConfig.DEBUG ? "SOHR-Test" : "SOHR";
+    // Folder data lama (basis linkzenic) yang dimigrasikan sekali ke DATA_FOLDER_NAME.
+    private static final String LEGACY_DATA_FOLDER_NAME = BuildConfig.DEBUG ? "SOH93-Test" : "SOH";
     private static String currentDataRootPath = "/storage/emulated/0/" + DATA_FOLDER_NAME;
     private static final String PREF_DATA_ROOT_PATH = "dataRootPath";
     private static final String PREF_LEGACY_DATA_MIGRATION_COMPLETE = "legacyDataMigrationComplete";
+    private static final String PREF_SOH_FOLDER_MIGRATION_COMPLETE = "sohFolderMigrationComplete";
     private static final String PREF_TOUCH_CONTROLS_DISABLED = "touchControlsDisabled";
     // Legacy key name: true means the touch controls are hidden, not visible.
     private static final String PREF_TOUCH_CONTROLS_HIDDEN = "controlsVisible";
@@ -240,10 +243,89 @@ public class MainActivity extends SDLActivity{
     }
 
     private void beginSetupOrChooseDataRoot() {
-        if (!preferences.contains(PREF_DATA_ROOT_PATH)) {
+        // Pref lama bisa menunjuk default folder lama (/SOH atau /SOH93-Test)
+        // karena ditulis pada jalan pertama build sebelumnya. Anggap itu
+        // default basi, bukan pilihan pengguna, dan arahkan ke folder baru.
+        // Path pilihan pengguna di volume lain (mis. SD card) tidak disentuh.
+        String configuredPath = preferences.getString(PREF_DATA_ROOT_PATH, null);
+        if (configuredPath != null && isLegacyDefaultDataRootPath(configuredPath)) {
+            Log.i("setupFiles", "Rewriting stale legacy data root pref: " + configuredPath);
+            preferences.edit().putString(PREF_DATA_ROOT_PATH, getDefaultDataRootFolder().getAbsolutePath()).apply();
+        } else if (!preferences.contains(PREF_DATA_ROOT_PATH)) {
             preferences.edit().putString(PREF_DATA_ROOT_PATH, getDefaultDataRootFolder().getAbsolutePath()).apply();
         }
         beginSetupIfStorageReady();
+    }
+
+    private boolean isLegacyDefaultDataRootPath(String configuredPath) {
+        String legacyDefault = new File(Environment.getExternalStorageDirectory(),
+                LEGACY_DATA_FOLDER_NAME).getAbsolutePath();
+        return configuredPath.equals(legacyDefault) ||
+                configuredPath.equals("/storage/emulated/0/" + LEGACY_DATA_FOLDER_NAME);
+    }
+
+    private File getLegacyDataRootFolder() {
+        return new File(Environment.getExternalStorageDirectory(), LEGACY_DATA_FOLDER_NAME);
+    }
+
+    private boolean hasGameData(File rootFolder) {
+        return new File(rootFolder, "Save").isDirectory() ||
+                new File(rootFolder, "oot.o2r").isFile() ||
+                new File(rootFolder, "oot-mq.o2r").isFile();
+    }
+
+    // Migrasi sekali folder lama /SOH -> /SOHR (debug: /SOH93-Test ->
+    // /SOHR-Test), salin tanpa menimpa, folder lama ditinggal apa adanya.
+    // Hanya untuk folder default internal; pilihan SD card tidak diubah.
+    // Flag selesai hanya ditulis setelah salin sukses, supaya file yang
+    // sengaja dihapus pengguna tidak disalin ulang tiap aplikasi dibuka.
+    private boolean shouldMigrateLegacySohFolder(File targetRootFolder) {
+        if (preferences.getBoolean(PREF_SOH_FOLDER_MIGRATION_COMPLETE, false)) {
+            return false;
+        }
+        if (!targetRootFolder.getAbsolutePath().equals(getDefaultDataRootFolder().getAbsolutePath())) {
+            return false;
+        }
+        File legacyRootFolder = getLegacyDataRootFolder();
+        return legacyRootFolder.isDirectory() && hasGameData(legacyRootFolder) &&
+                !hasGameData(targetRootFolder);
+    }
+
+    private void migrateLegacySohFolder(File targetRootFolder) {
+        File legacyRootFolder = getLegacyDataRootFolder();
+        Log.i("setupFiles", "Migrating legacy data folder without overwriting: " +
+                legacyRootFolder.getAbsolutePath() + " -> " + targetRootFolder.getAbsolutePath());
+        File[] sourceFiles = legacyRootFolder.listFiles();
+        if (sourceFiles == null) {
+            Log.w("setupFiles", "Could not list legacy data folder: " + legacyRootFolder.getAbsolutePath());
+            return;
+        }
+        boolean success = true;
+        for (File file : sourceFiles) {
+            String name = file.getName();
+            // File dukungan dibundel APK dan direfresh setup sendiri.
+            if (name.equals("assets") || name.equals("soh.o2r") ||
+                    name.equals(SUPPORT_FILES_VERSION_MARKER) ||
+                    name.equals("setup-diagnostics.log")) {
+                continue;
+            }
+            File dest = new File(targetRootFolder, name);
+            try {
+                if (file.isDirectory()) {
+                    AssetCopyUtil.copyDirectoryNoOverwrite(file, dest);
+                } else {
+                    AssetCopyUtil.copyFileNoOverwrite(file, dest);
+                }
+                Log.i("setupFiles", "Migrated legacy data: " + name);
+            } catch (IOException e) {
+                success = false;
+                Log.e("setupFiles", "Failed to migrate legacy data: " + name, e);
+            }
+        }
+        if (success) {
+            preferences.edit().putBoolean(PREF_SOH_FOLDER_MIGRATION_COMPLETE, true).apply();
+            Log.i("setupFiles", "Legacy data folder migration complete");
+        }
     }
 
     private static class DataRootOption {
@@ -540,6 +622,23 @@ public class MainActivity extends SDLActivity{
         }
 
         doVersionCheck();
+        if (shouldMigrateLegacySohFolder(targetRootFolder)) {
+            // Salin sebelum setup membuat file dukungan dan sebelum native
+            // membaca save, supaya data lama langsung terpakai tanpa
+            // ekstrak ulang. Berjalan di background; setup dilanjutkan
+            // setelah salin selesai.
+            showSetupProgressDialog("Migrating Data Folder",
+                    "Copying saves, mods, and settings from the old " + LEGACY_DATA_FOLDER_NAME +
+                            " folder to " + DATA_FOLDER_NAME + ". The old folder is left in place.");
+            Executors.newSingleThreadExecutor().execute(() -> {
+                migrateLegacySohFolder(targetRootFolder);
+                runOnUiThread(() -> {
+                    dismissSetupProgressDialog();
+                    checkAndSetupFiles();
+                });
+            });
+            return;
+        }
         checkAndSetupFiles();
     }
 
@@ -615,7 +714,7 @@ public class MainActivity extends SDLActivity{
         try {
             setupDiagnostics.step("Check data-folder access");
             if (!ensureTargetRootFolderReady(targetRootFolder))
-                throw new IOException("The SOH folder is not writable. Check file access and storage availability.");
+                throw new IOException("The " + DATA_FOLDER_NAME + " folder is not writable. Check file access and storage availability.");
 
             if (BuildConfig.DEBUG && getIntent().getBooleanExtra("soh_setup_failure", false)) {
                 setupDiagnostics.step("Copy extractor support files");
@@ -732,7 +831,7 @@ public class MainActivity extends SDLActivity{
         try {
             setupDiagnostics.write(new File(getTargetRootFolder(), "setup-diagnostics.log"));
         } catch (IOException | SecurityException e) {
-            Log.w("setupFiles", "Could not save report in SOH folder");
+            Log.w("setupFiles", "Could not save report in " + DATA_FOLDER_NAME + " folder");
         }
     }
 
@@ -810,7 +909,7 @@ public class MainActivity extends SDLActivity{
                 } catch (IOException e) {
                     e.printStackTrace();
                     nativeHandleSelectedFile(null);
-                    showSetupFailure("The selected file could not be copied into the SOH folder.");
+                    showSetupFailure("The selected file could not be copied into the " + DATA_FOLDER_NAME + " folder.");
                     return;
                 }
             } else {
@@ -899,7 +998,7 @@ public class MainActivity extends SDLActivity{
     private void showStorageAccessFailure() {
         runOnUiThread(() -> new AlertDialog.Builder(this)
                 .setTitle("Storage Permission Required")
-                .setMessage("The app needs file access to create and update the SOH folder. Please grant storage access and try again.")
+                .setMessage("The app needs file access to create and update the " + DATA_FOLDER_NAME + " folder. Please grant storage access and try again.")
                 .setCancelable(false)
                 .setPositiveButton("Open Settings", (dialog, which) -> requestStoragePermission())
                 .setNegativeButton("Close", (dialog, which) -> finish())
