@@ -396,8 +396,13 @@ diff --git a/src/fast/backends/gfx_vulkan.cpp b/src/fast/backends/gfx_vulkan.cpp
 new file mode 100644
 --- /dev/null
 +++ b/src/fast/backends/gfx_vulkan.cpp
-@@ -0,0 +1,983 @@
+@@ -0,0 +1,987 @@
 +#include "fast/backends/gfx_vulkan.h"
++
++// gfx_sdl.h uses SDL types (SDL_Event, SDL_Rect, ...) without including
++// SDL itself, so SDL must come first.
++#include <SDL2/SDL.h>
++
 +#include "fast/backends/gfx_sdl.h"
 +
 +#include <spdlog/spdlog.h>
@@ -411,7 +416,6 @@ new file mode 100644
 +// completely unaffected there.
 +
 +#if defined(__ANDROID__)
-+#include <SDL2/SDL.h>
 +#include <SDL2/SDL_vulkan.h>
 +#include <vulkan/vulkan.h>
 +#endif
@@ -1371,7 +1375,7 @@ new file mode 100644
 +}
 +
 +ImTextureID GfxRenderingAPIVulkan::GetTextureById(int) {
-+    return ImTextureID{};
++    return nullptr; // ImTextureID is a pointer type in this ImGui
 +}
 +
 +void GfxRenderingAPIVulkan::SetCurrentPrimDepth(float depth) {
