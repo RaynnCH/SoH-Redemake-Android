@@ -328,9 +328,9 @@ diff --git a/src/fast/Fast3dGui.cpp b/src/fast/Fast3dGui.cpp
 +    }
 +    sGuiInitialized = true;
      Gui::Init();
- }
- 
-@@ -69,6 +79,7 @@
+ #ifdef __ANDROID__
+     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+@@ -72,6 +82,7 @@
      switch (mImpl.Backend) {
          case WindowBackend::FAST3D_SDL_OPENGL:
          case WindowBackend::FAST3D_SDL_METAL:
@@ -338,7 +338,7 @@ diff --git a/src/fast/Fast3dGui.cpp b/src/fast/Fast3dGui.cpp
              ImGui_ImplSDL2_ProcessEvent(static_cast<const SDL_Event*>(event.Sdl.Event));
  #if defined(__ANDROID__) || defined(__IOS__)
              Ship::Mobile::ImGuiProcessEvent(ImGui::GetIO().WantTextInput);
-@@ -93,6 +104,13 @@
+@@ -96,6 +107,13 @@
                  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
              }
              ImGui_ImplSDL2_InitForOpenGL(static_cast<SDL_Window*>(mImpl.Opengl.Window), mImpl.Opengl.Context);
@@ -352,7 +352,7 @@ diff --git a/src/fast/Fast3dGui.cpp b/src/fast/Fast3dGui.cpp
              break;
  #if __APPLE__
          case WindowBackend::FAST3D_SDL_METAL:
-@@ -168,6 +186,16 @@
+@@ -171,6 +189,16 @@
                                  static_cast<ID3D11DeviceContext*>(mImpl.Dx11.DeviceContext));
              break;
  #endif
@@ -369,7 +369,7 @@ diff --git a/src/fast/Fast3dGui.cpp b/src/fast/Fast3dGui.cpp
          default:
              break;
      }
-@@ -225,6 +253,7 @@
+@@ -228,6 +256,7 @@
      switch (mImpl.Backend) {
          case WindowBackend::FAST3D_SDL_OPENGL:
          case WindowBackend::FAST3D_SDL_METAL:
