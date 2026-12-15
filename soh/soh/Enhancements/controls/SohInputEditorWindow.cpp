@@ -1594,7 +1594,7 @@ void SohInputEditorWindow::DrawLinkTab() {
                          CheckboxOptions().Tooltip("Use the Jump binding for grounded jumps. Unchecked restores the "
                                                    "game's default automatic ledge jumps."));
             DrawButtonLine("Jump", portIndex, BTN_CUSTOM_JUMP);
-            DrawButtonLine("Sprint", portIndex, BTN_CUSTOM_SPRINT);
+            DrawButtonLine("Sprint", portIndex, 0x10000000 /* BTN_CUSTOM_SPRINT */);
             DrawButtonLine("Open Map", portIndex, static_cast<CONTROLLERBUTTONS_T>(0x02000000) /* BTN_CUSTOM_MAP */);
             static std::vector<const char*> vaultModes = { "Automatic", "Manual" };
             CVarCombobox("Vaulting Mode", CVAR_ENHANCEMENT("ManualJumpVaultMode"), vaultModes,

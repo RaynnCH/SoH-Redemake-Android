@@ -151,8 +151,8 @@ static void UpdateSprint() {
     }
     Player* player = GET_PLAYER(gPlayState);
     Input* input = &gPlayState->state.input[0];
-    const bool held = CHECK_BTN_ALL(input->cur.button, BTN_CUSTOM_SPRINT);
-    const bool pressed = CHECK_BTN_ALL(input->press.button, BTN_CUSTOM_SPRINT);
+    const bool held = CHECK_BTN_ALL(input->cur.button, 0x10000000 /* BTN_CUSTOM_SPRINT */);
+    const bool pressed = CHECK_BTN_ALL(input->press.button, 0x10000000 /* BTN_CUSTOM_SPRINT */);
     // "Stick sensitivity": how fast Link must already be moving (as a share of a full run) before sprint starts.
     const float startSpeed = std::clamp(CVarGetInteger(CVAR_SPRINT_SENSITIVITY, 35), 10, 90) / 100.0f * kRunSpeedRef;
     const bool moving = player->linearVelocity > startSpeed;
