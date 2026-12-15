@@ -190,3 +190,12 @@ void SohMenu::DrawElement() {
     }
 }
 } // namespace SohGui
+
+// Bridge for the C pause/ocarina/touch code (Glass pause Options entry,
+// ocarina gear button, Android Back while the menu is open): toggles the
+// SoH settings menu.
+extern "C" void SohGui_ToggleMenuFromPause(void) {
+    if (SohGui::mSohMenu != nullptr) {
+        SohGui::mSohMenu->ToggleVisibility();
+    }
+}
