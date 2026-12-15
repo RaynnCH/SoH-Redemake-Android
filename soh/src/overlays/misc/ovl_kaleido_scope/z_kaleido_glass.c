@@ -1611,6 +1611,8 @@ static void GlassBack(PlayState* play) {
     }
 }
 
+static void GlassBarActivate(PlayState* play, s32 index);
+
 static void GlassOk(PlayState* play) {
     PauseContext* pauseCtx = &play->pauseCtx;
 
