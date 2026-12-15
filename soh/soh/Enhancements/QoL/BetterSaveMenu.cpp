@@ -16,7 +16,7 @@ extern PlayState* gPlayState;
 }
 
 #define CVAR_BETTERSAVE CVAR_ENHANCEMENT("BetterSaveMenu")
-#define CVAR_BETTERSAVE_DEFAULT 0
+#define CVAR_BETTERSAVE_DEFAULT 1
 #define CVAR_BETTERSAVE_VALUE CVarGetInteger(CVAR_BETTERSAVE, CVAR_BETTERSAVE_DEFAULT)
 static CustomMessage saveMsg = CustomMessage(
     "\x08Would you like to save?&&" + CustomMessage::TWO_WAY_CHOICE() + "%gYes&No%w\x09", TEXTBOX_TYPE_BLUE);
@@ -73,6 +73,11 @@ void HandleSaveMenu(bool* should, PlayState* play) {
             break;
         case 1:
             *should = false;
+            if (CHECK_BTN_ALL(play->state.input[0].press.button, BTN_B)) {
+                play->msgCtx.choiceIndex = 1; // B = No, like the vanilla prompt
+                play->state.input[0].press.button |= BTN_A;
+                play->state.input[0].cur.button |= BTN_A;
+            }
             if (Message_GetState(&play->msgCtx) == TEXT_STATE_CHOICE && Message_ShouldAdvance(play)) {
                 if (play->msgCtx.choiceIndex == 0) {
                     Audio_PlaySfxGeneral(NA_SE_SY_PIECE_OF_HEART, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
@@ -102,6 +107,11 @@ void HandleSaveMenu(bool* should, PlayState* play) {
             break;
         case 4:
             *should = false;
+            if (CHECK_BTN_ALL(play->state.input[0].press.button, BTN_B)) {
+                play->msgCtx.choiceIndex = 0; // B = Continue
+                play->state.input[0].press.button |= BTN_A;
+                play->state.input[0].cur.button |= BTN_A;
+            }
             if (Message_GetState(&play->msgCtx) == TEXT_STATE_CHOICE && Message_ShouldAdvance(play)) {
                 switch (play->msgCtx.choiceIndex) {
                     case 0:

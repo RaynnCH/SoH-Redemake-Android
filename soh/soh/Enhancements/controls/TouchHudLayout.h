@@ -51,10 +51,11 @@ struct Layout {
     void build(int style,float w,float h,std::array<float,4> safe,float scale,int state,bool editing,
                bool shown,const Placement& placement,const std::array<int32_t,BindingCount>& bindings) {
         controls.clear(); width=w; height=h;
-        if(style<1||style>3||w<=0||h<=0) return;
+        const bool modern=style==3||style==4;
+        if(style<1||style>4||w<=0||h<=0) return;
         unit=std::clamp(scale,.75f,1.5f)*std::clamp(h/390.f,.82f,1.35f);
-        left=safe[0]+(style==3?16:12)*unit; top=safe[1]+(style==3?16:12)*unit;
-        right=safe[2]+(style==3?16:12)*unit; bottom=safe[3]+(style==3?16:12)*unit;
+        left=safe[0]+(modern?16:12)*unit; top=safe[1]+(modern?16:12)*unit;
+        right=safe[2]+(modern?16:12)*unit; bottom=safe[3]+(modern?16:12)*unit;
         constexpr uint32_t gray=0x626b78,yellow=0xdfb52b;
         auto add=[&](std::string key,std::string label,float x,float y,float bw,float bh,uint32_t color=0x626b78,int stick=-1) {
             uint32_t mask=0; int slot=-1;
@@ -64,9 +65,9 @@ struct Layout {
                 if(key=="fairy"&&action!=Navi) label="Item";
             }
             auto p=placement.positions.find(key);
-            if(style==3&&DpadDirection(key)) p=placement.positions.end();
+            if(modern&&DpadDirection(key)) p=placement.positions.end();
             float s=p==placement.positions.end()?1:p->second[2];
-            float adjust=style==3&&(key=="settings"||key=="start"||key=="map"||key=="cu")?4*unit:0;
+            float adjust=modern&&(key=="settings"||key=="start"||key=="map"||key=="cu")?4*unit:0;
             float ww=std::min(bw*unit*s,w-left-right+2*adjust),hh=std::min(bh*unit*s,h-top-bottom+2*adjust);
             float cx=p==placement.positions.end()?x*w:p->second[0]*w,cy=p==placement.positions.end()?y*h:p->second[1]*h;
             cx=std::clamp(cx,left-adjust+ww/2,w-right+adjust-ww/2);
@@ -93,6 +94,15 @@ struct Layout {
                 add("cd","Z",rx,95*unit/h,78,46,0x764f9e);face("cu","C↑",.69,.47,28,yellow);
                 add("z","L",(safe[0]+63*unit)/w,41*unit/h,78,46);add("r","R",rx,41*unit/h,78,46);
                 add("l","Extra",.10,.25,52,27);
+            } else if(style==4) {
+                // ReDemake: keep in sync with IntegratedTouchView (mode 4).
+                auto dock=[&](const char* k,const char* label,float ro,float bo,float size,uint32_t color){face(k,label,(w-safe[2]-(ro+size/2)*unit)/w,(h-(bo+size/2)*unit)/h,size,color);};
+                dock("a","A",62,64,74,0x22707b);dock("b","X",158,48,58,0xa13d42);
+                dock("cd","Y",124,138,58,0x715b96);dock("l","B",28,144,58,0x537397);
+                float lx=(left+20*unit)/w,rx=(w-right-20*unit)/w;
+                face("cl","LB",lx,(top+20*unit)/h,40,gray);face("z","LT",lx,(top+68*unit)/h,40,gray);
+                face("r","RB",rx,(top+20*unit)/h,40,gray);face("fairy","RT",rx,(top+68*unit)/h,40,gray);
+                face("cr","D▶",(left+68*unit)/w,(top+20*unit)/h,36,gray);
             } else {
                 float fx=w-right-93*unit,fy=h-bottom-93*unit;
                 face("a","A",(fx+44*unit)/w,fy/h,44,0x426e54);face("b","B",fx/w,(fy+44*unit)/h,44,0x85535b);
@@ -101,7 +111,7 @@ struct Layout {
                 add("z","ZL",lx,(top+17.25f*unit)/h,63,34.5f);add("l","L",lx,(top+61.75f*unit)/h,63,34.5f);
                 add("cr","ZR",rx,(top+17.25f*unit)/h,63,34.5f);add("r","R",rx,(top+61.75f*unit)/h,63,34.5f);
             }
-            if(style==3) {
+            if(modern) {
                 float pt=std::max(top+114*unit,h-bottom-252*unit);
                 add("pad","D-pad",(left+48*unit)/w,(pt+48*unit)/h,96,96);
                 auto b=find("pad")->bounds;float arm=b.w/3;
@@ -115,7 +125,7 @@ struct Layout {
                 face("dr","▶",(dcx+step)/w,dcy/h,28,gray);
             }
             add("start","Start",.54,.91,66,28);add("settings","Settings",.42,.91,72,28);
-            if(style==2||style==3||(style==1&&(state&32))) {
+            if(style>=2||(style==1&&(state&32))) {
                 auto start=find("start"),settings=find("settings");
                 float gap=start&&settings?std::max(8*unit,start->bounds.x-(settings->bounds.x+settings->bounds.w)):8*unit;
                 float mapX=start?(start->bounds.x+start->bounds.w+gap+18*unit)/w:.63f,mapY=start?start->bounds.cy()/h:.91f;
@@ -123,10 +133,10 @@ struct Layout {
                 add("map","Map",mapX,mapY,36,28);
                 if(style==2||style==3) add(style==3?"cu":"fairy","Fairy",fairyX,fairyY,36,28);
             }
-            add("move","Move",style==3?(left+75*unit)/w:.15f,style==3?(h-bottom-75*unit)/h:.80f,style==3?150:132,style==3?150:132,gray,0);
-            if(style!=1||editing||(state&16)) add("look","Look",style==3?.62f:.59f,style==3?.62f:.69f,style==3?150:120,style==3?150:120,gray,1);
+            add("move","Move",modern?(left+75*unit)/w:.15f,modern?(h-bottom-75*unit)/h:.80f,modern?150:132,modern?150:132,gray,0);
+            if(style!=1||editing||(state&16)) add("look","Look",style==3?.62f:style==4?.60f:.59f,style==3?.62f:style==4?.40f:.69f,modern?150:120,modern?150:120,gray,1);
         }
-        face("eye","◉",style==3?(w-right-15*unit)/w:.95f,style==3?(h-bottom-15*unit)/h:.92f,style==3?30:28,gray);
+        face("eye","◉",modern?(w-right-15*unit)/w:.95f,modern?(h-bottom-15*unit)/h:.92f,modern?30:28,gray);
     }
 };
 }

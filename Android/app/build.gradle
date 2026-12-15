@@ -18,7 +18,7 @@ android {
     }
     defaultConfig {
         if (buildAsApplication) {
-            applicationId project.findProperty('sohApplicationId') ?: "com.linkzenic.soh"
+            applicationId project.findProperty('sohApplicationId') ?: "com.raynnch.soh"
         }
         minSdkVersion 24
         targetSdkVersion 33
@@ -184,3 +184,20 @@ tasks.configureEach { task ->
 
 task prepareKotlinBuildScriptModel {
 }
+
+// Launcher icon A (ocarina + Triforce) assets are stored base64-encoded
+// under src/main/icon-a and decoded into res/ before each build.
+tasks.register("installLauncherIcons") {
+    doLast {
+        def srcDir = file("src/main/icon-a")
+        srcDir.eachFileRecurse { f ->
+            if (f.name.endsWith(".webp.b64")) {
+                def rel = srcDir.toPath().relativize(f.toPath()).toString()
+                def dest = file("src/main/res/" + rel.replace(".webp.b64", ".webp"))
+                dest.parentFile.mkdirs()
+                dest.bytes = Base64.decoder.decode(f.text.replaceAll("\\s", ""))
+            }
+        }
+    }
+}
+tasks.named("preBuild").configure { dependsOn("installLauncherIcons") }

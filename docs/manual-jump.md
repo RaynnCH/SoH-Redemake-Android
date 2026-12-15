@@ -51,7 +51,7 @@ the repository's existing libultraship Android patch, as its workflow specifies.
 ## Play the Android APK
 
 Install `ManualJump-9.3.apk` on an arm64 Android device. It is a separate local
-test build (`com.linkzenic.soh.localtest`), using `SOH93-Test` for game data.
+test build (`com.raynnch.soh.localtest`), using `SOHR-Test` for game data.
 Select your own supported legally dumped ROM during setup, then open
 Settings > Controls, enable Manual Jump, and use Manual Jump Bindings to assign
 Jump. The APK does not supply a ROM or extracted game archive. Uncheck Manual
@@ -79,8 +79,8 @@ certificate fingerprint. An upstream pull request should target
 The patch contains no signing key, game ROM, game archive, or dependencies.
 
 For a separate local build, use the repository's `assembleDebug` target. Upstream
-already gives it package `com.linkzenic.soh.localtest` and data folder `SOH93-Test`.
-This cannot update the official release, which is `com.linkzenic.soh`. Replacing
+already gives it package `com.raynnch.soh.localtest` and data folder `SOHR-Test`.
+This cannot update the official release, which is `com.raynnch.soh`. Replacing
 the official app requires its original signing key, not simply its package name.
 
 ## Validation and limits

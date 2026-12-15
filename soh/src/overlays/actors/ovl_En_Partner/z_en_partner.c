@@ -1,4 +1,3 @@
-#include "soh/Enhancements/controls/ControllerHud.h"
 /*
  * File: z_en_partner.c
  * Overlay: ovl_En_Partner
@@ -860,7 +859,7 @@ void EnPartner_Update(Actor* thisx, PlayState* play) {
 
         uint16_t partnerButtons[7] = { BTN_CLEFT, BTN_CDOWN, BTN_CRIGHT, BTN_DUP, BTN_DDOWN, BTN_DLEFT, BTN_DRIGHT };
         uint8_t buttonMax = 3;
-        if (ControllerHud_DpadEquipsEnabled() != 0) {
+        if (CVarGetInteger(CVAR_ENHANCEMENT("DpadEquips"), 0) != 0) {
             buttonMax = ARRAY_COUNT(gSaveContext.equips.cButtonSlots);
         }
 

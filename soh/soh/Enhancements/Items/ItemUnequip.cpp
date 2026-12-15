@@ -1,4 +1,3 @@
-#include "soh/Enhancements/controls/ControllerHud.h"
 #include <libultraship/bridge/consolevariablebridge.h>
 
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
@@ -32,7 +31,7 @@ void RegisterItemUnequip() {
             targetButton = 2;
         } else if (CHECK_BTN_ALL(input->press.button, BTN_CRIGHT)) {
             targetButton = 3;
-        } else if (ControllerHud_DpadEquipsEnabled()) {
+        } else if (CVarGetInteger(CVAR_ENHANCEMENT("DpadEquips"), 0)) {
             if (CHECK_BTN_ALL(input->press.button, BTN_DUP)) {
                 targetButton = 4;
             } else if (CHECK_BTN_ALL(input->press.button, BTN_DDOWN)) {
