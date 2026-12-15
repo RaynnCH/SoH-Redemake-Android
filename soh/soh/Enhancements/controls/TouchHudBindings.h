@@ -7,6 +7,7 @@
 namespace TouchHud {
 // Internal name of touch style 4, exactly as requested.
 inline constexpr const char* RedemakeStyleName = "redemake";
+constexpr int DefaultStyle = 3; // Modern, as in the ports.3 base
 // Kept in sync with Android's TouchBindings. These are game actions, not SDL
 // controller bindings; changing them must never edit ControlDeck mappings.
 enum Action { Disabled, ActionA, SwordB, Target, Shield, Navi, ItemLeft, ItemDown,
