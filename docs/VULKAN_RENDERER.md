@@ -1,13 +1,10 @@
-# Vulkan renderer — stage 2
+# Vulkan renderer
 
 Branch: `graphics/vulkan-renderer`, based on `ports-9.3.2-release.3`
 (`efc8f53`) plus `main` (workflow + README). Graphics work stays on
 its own branch so upstream/ports updates do not overwrite it. OpenGL
-remains the default renderer and the automatic fallback at every
-stage; each stage must build green and be tested on device before the
-next one starts.
-
-## What stage 2 contains
+remains the default renderer and the automatic fallback; Vulkan is
+opt-in under Settings -> Graphics -> **Renderer API (Needs reload)**.
 
 The backend lives in libultraship/Fast3D next to OpenGL
 (`include/fast/backends/gfx_vulkan.h`,
@@ -16,86 +13,99 @@ The backend lives in libultraship/Fast3D next to OpenGL
 `GfxRenderingAPI` interface as `gfx_opengl`). Because libultraship is
 a submodule (`kenix3/libultraship` at `da6daf1` in this basis), the
 backend is carried as `CMake/patches/libultraship-vulkan-stage1.patch`
-(filename kept from stage 1) — the same mechanism the basis already
-uses for its Android support patches — and the top-level
+(filename kept from the first stage) — the same mechanism the basis
+already uses for its Android support patches — and the top-level
 `CMakeLists.txt` applies it idempotently on Android before configuring
 the submodule (`SOH_VULKAN_STAGE1`, default ON for Android, OFF
 elsewhere).
 
-Stage 1 (green in Android Build run #4, commit `9320d29`): instance,
-surface, physical/logical device, swapchain, render pass,
-framebuffers, command objects, clear/present loop.
+## Architecture
 
-Stage 2 adds the game rendering path:
+The implementation mirrors the OpenGL backend's framebuffer model
+exactly, because the interpreter, the ImGui game view, and the
+enhancements are built on it:
+
+- **Real framebuffer objects.** Every framebuffer id gets its own
+  Vulkan images: RGBA8 colour (sampled + attachment + transfer),
+  optional MSAA colour with a resolve attachment, and an optional
+  depth attachment (D32/D24/D16 by device support). Id 0 is the
+  screen framebuffer, id 1 the game framebuffer, id 2 the
+  MSAA-resolved framebuffer, ids >= 3 are custom off-screen targets.
+  Colour is written with an RGB write mask to match OpenGL's RGB8
+  framebuffers (alpha stays 1).
+- **OpenGL row order.** Framebuffer row 0 is the bottom row, viewport
+  and scissor use bottom-origin pixels, and `GetClipParameters`
+  reports the active framebuffer's `invertY`, exactly like OpenGL.
+  Conversion to Vulkan's top-origin coordinates happens once, when
+  recording: viewport Y is flipped into the attachment and the
+  vertex shader flips clip Y.
+- **Recorded operations.** Draws, clears, copies, resolves, and
+  ImGui draw data are recorded during the interpreter run and
+  executed in order in one command buffer at `EndFrame` (or earlier
+  when a readback needs finished pixels). Consecutive operations on
+  the same framebuffer share one render pass; render-pass variants
+  are keyed by sample count, depth presence, resolve, and depth
+  store behaviour. Framebuffer passes load existing contents and
+  clear explicitly, like `glClear`.
+- **Present.** The screen framebuffer is sampled by a fullscreen
+  quad into the swapchain, letterboxed with black bars, Y-flipped
+  back to display order. `VK_SUBOPTIMAL_KHR` is ignored (it only
+  means the pre-transform differs from the display rotation; treating
+  it as out-of-date recreated the swapchain every frame and left a
+  small dark image). The swapchain is recreated only on
+  `VK_ERROR_OUT_OF_DATE_KHR` or a drawable size change. The swapchain
+  stays UNORM because the combiner shader performs the sRGB
+  conversion itself; an sRGB swapchain would double-convert.
+
+## Rendering features
 
 - **Combiner -> SPIR-V.** There is no glslang/shaderc in the Android
   dependency set, so `gfx_vulkan_spirv.h` emits SPIR-V 1.0 words
   directly for the exact combiner program the interpreter requests,
-  mirroring the OpenGL `default.shader.glsl` template: vertex inputs
-  in interpreter order (position, texcoord/clamp, fog, grayscale,
-  inputs), texel fetch with clamp attribs, mask/blend textures,
-  three-point filtering, one/two combiner cycles
-  ((a-b)*c+d with single/multiply/mix shortcuts), fog, texture edge,
-  noise alpha, grayscale, alpha threshold, invisible, sRGB
-  conversion, prim-depth fragment depth. Uniforms are push constants
-  (frame count, noise scale, prim depth, texture sizes/filtering);
-  textures are combined image samplers in descriptor set 0,
-  bindings 0..5 (tex0, tex1, mask0, mask1, blend0, blend1).
-  Custom prism shaders are not ported yet and fall back to the
-  default combiner program.
-- **Vertex buffer.** Draws are recorded during the interpreter run
-  (vertices appended to a CPU frame buffer) and submitted in
-  `EndFrame` through a host-visible coherent vertex buffer that
-  grows as needed. One frame in flight, descriptor pool reset per
-  frame after the fence.
-- **Textures/samplers.** RGBA8 images with staging-buffer upload and
-  layout transitions, sampler cache keyed by filter/wrap modes
-  (mirror-clamp falls back to mirrored repeat on core Vulkan; shader
-  clamp attribs cover the edge). Replacing/deleting a texture waits
-  for device idle — uploads are cache-driven, so this is infrequent
-  after warmup.
-- **Depth/blending/viewport.** Swapchain-sized depth attachment
-  (D32/D24/D16 by device support), depth test/mask/decal-bias and
-  alpha-blend pipeline variants cached per combiner program, dynamic
-  viewport/scissor converted from interpreter bottom-origin
-  framebuffer pixels, letterboxed to the swapchain.
+  mirroring the OpenGL `default.shader.glsl` template: texel fetch
+  with clamp attribs, mask/blend textures, three-point filtering,
+  one/two combiner cycles, fog, texture edge, noise alpha,
+  grayscale, alpha threshold, invisible, sRGB conversion, prim-depth
+  fragment depth. Uniforms are push constants; textures are combined
+  image samplers (tex0, tex1, mask0, mask1, blend0, blend1).
+- **MSAA.** The game framebuffer renders multisampled when MSAA is
+  enabled and resolves into its colour image; `ResolveMSAA` also
+  blits to a different target framebuffer when asked. Copying from
+  an MSAA framebuffer resolves first, like OpenGL's blit.
+- **Framebuffer-as-texture.** `GetFramebufferTextureId` returns an
+  encoded ImGui texture id; combiner texture slots can also sample
+  a framebuffer directly. The ImGui game view therefore shows the
+  real game framebuffer, full-screen and at full brightness.
+- **ImGui backend.** `RenderDrawData` renders pause/menu/HUD draw
+  data into the screen framebuffer with its own pipeline, font-atlas
+  upload, scissor clipping, and encoded texture ids (font atlas,
+  framebuffers, regular textures share one id space; 0 means
+  "do not draw", matching the OpenGL backend).
+- **Readback / pixel depth.** `ReadFramebufferToCPU` copies the
+  colour image to a staging buffer and converts to RGBA5551 in
+  bottom-first row order like `glReadPixels`. `GetPixelDepth` copies
+  the depth image and converts with the same 24-bit shift OpenGL
+  uses. MSAA depth cannot be copied in Vulkan; those queries return
+  the far value instead of garbage.
+- **Copy/clear semantics** follow OpenGL including its Y-flip
+  adjustment rules for inverted framebuffers, NEAREST filtering,
+  and clamped offsets. `ClearDepthRegion` clears depth (and colour
+  when requested) in a scissored region.
+- **Custom prism shaders.** Mods ship per-backend shader files
+  (`.glsl`/`.metal`/`.hlsl`); no Vulkan variant format exists and
+  there is no GLSL compiler in the Android dependency set, so a
+  custom prism shader logs once and falls back to the equivalent
+  combiner program with the same features instead of failing. No
+  shader in the base game uses this path.
 
-Known stage-2 limitations (stage 3): off-screen framebuffer objects
-(draws to custom framebuffers are skipped; the game framebuffer is
-presented by scaling directly to the swapchain), MSAA resolve,
-framebuffer readback/pixel depth, framebuffer-as-texture (samples
-black), ImGui Vulkan backend (menus/HUD overlays drawn through ImGui
-do not appear; the font atlas is built on CPU so ImGui does not
-assert), custom prism shaders.
+## Driver stabilisation and fallback
 
-## Renderer selection and OpenGL fallback
-
-- Settings -> Graphics -> **Renderer API (Needs reload)** gains
-  **Vulkan (Stage 2)** next to OpenGL, using the existing
-  video-backend widget (`Window.Backend.Id` in the config;
-  OpenGL = 2, Vulkan = 4).
-- The Vulkan backend is registered **after** OpenGL, so the default
-  backend stays OpenGL, and only when a driver probe
-  (`Vulkan_IsSupported()`: bare instance + a physical device with a
-  graphics queue) succeeds. On a device without working Vulkan the
-  option never appears, and a previously saved Vulkan selection falls
-  back to OpenGL automatically at startup. If the driver disappears
-  between registration and init, init also falls back to OpenGL.
-- Recovery if a selected Vulkan backend misbehaves on a device: set
-  `Window.Backend.Id` back to `2` in the config file, or clear app
-  data.
-
-## Build status
-
-Pushing `graphics/*` triggers Android Build (workflow merged from
-`main` in `a5c4bb8`). Stage 1 verified green in run #4. A green run
-proves compilation and APK packaging only — combiner correctness,
-orientation, texture filtering and stability still need on-device
-testing per title screen / gameplay / pause.
-
-## Next stages
-
-3. Framebuffer objects, MSAA resolve, readback/pixel depth,
-   framebuffer-as-texture, ImGui Vulkan backend, custom prism
-   shaders, then parity testing against OpenGL before Vulkan is ever
-   considered as a default.
+- Pipelines and samplers are created before command recording, never
+  inside a render pass (some Adreno drivers fault otherwise).
+- Milestone logging is flushed at each init step, so a force-close
+  still leaves a usable log.
+- An anti-loop marker is written before Vulkan init and cleared only
+  after 600 presented frames; if a Vulkan session dies, the next
+  launch falls back to OpenGL instead of looping.
+- Any init/submit failure falls back to OpenGL and resets the saved
+  backend setting.
