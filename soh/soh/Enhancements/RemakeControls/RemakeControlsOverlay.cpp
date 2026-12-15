@@ -215,7 +215,9 @@ void DrawCornerItem() {
     // Fine adjustment (fractions of screen height)
     const float kSize = 0.112f;        // side of the frame
     const float kMarginRight = 0.080f; // distance from the right edge
-    const float kTop = 0.062f;         // distance from the top to the frame
+    // redemake touch layout puts the minimap ring top-right; the focused
+    // item frame moves below it there instead of covering the map.
+    const float kTop = CVarGetInteger(CVAR_SETTING("TouchControls.Style"), 0) == 4 ? 0.30f : 0.062f;
 
     if (!RemakeControls_IsEnabled() || gPlayState == nullptr || RemakeControls_IsCornerHidden() || sMenuOpen) {
         return;

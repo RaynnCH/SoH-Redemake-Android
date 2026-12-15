@@ -10,6 +10,7 @@
 #include <ship/controller/controldevice/controller/mapping/sdl/SDLAxisDirectionToButtonMapping.h>
 #include "soh/cvar_prefixes.h"
 #include "soh/OTRGlobals.h"
+#include "soh/SohGui/SohGui.hpp"
 
 extern "C" {
 #include "z64.h"
@@ -46,11 +47,28 @@ const AxisBind kAxes[] = {
 // Slots that must end up with no gamepad binding so no button works twice.
 const CONTROLLERBUTTONS_T kClearOnly[] = { static_cast<CONTROLLERBUTTONS_T>(0x02000000) /* BTN_CUSTOM_MAP */ };
 
+// Never call GetButton() with an unregistered bitmask: in libultraship it
+// inserts a null entry that later input iteration dereferences. Look the
+// button up in the registered set instead.
+std::shared_ptr<Ship::ControllerButton> FindButton(const std::shared_ptr<Ship::Controller>& controller,
+                                                   CONTROLLERBUTTONS_T bitmask) {
+    const auto& buttons = controller->GetAllButtons();
+    auto it = buttons.find(bitmask);
+    return it == buttons.end() ? nullptr : it->second;
+}
+
 void Bind(const std::shared_ptr<Ship::ControllerButton>& button,
           const std::shared_ptr<Ship::ControllerButtonMapping>& mapping) {
+    // Config writes are batched: SaveToConfig/SaveButtonMappingIdsToConfig
+    // only stage CVar values; the caller schedules one save for next frame.
+    // Saving synchronously per mapping froze Apply for seconds on Android.
     button->AddButtonMapping(mapping);
     mapping->SaveToConfig();
     button->SaveButtonMappingIdsToConfig();
+}
+
+void ScheduleConfigSave() {
+    Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
 }
 
 bool Apply() {
@@ -62,23 +80,24 @@ bool Apply() {
     CVarSetInteger(CVAR_SETTING("FreeLook.Enabled"), 1);
     CVarSetInteger(CVAR_SETTING("Controls.RightStickAim"), 1);
     for (CONTROLLERBUTTONS_T bitmask : kClearOnly) {
-        auto button = controller->GetButton(bitmask);
+        auto button = FindButton(controller, bitmask);
         if (button) button->ClearAllButtonMappingsForDeviceType(Ship::PhysicalDeviceType::SDLGamepad);
     }
     for (const ButtonBind& b : kButtons) {
-        auto button = controller->GetButton(b.bitmask);
+        auto button = FindButton(controller, b.bitmask);
         if (!button) continue;
         button->ClearAllButtonMappingsForDeviceType(Ship::PhysicalDeviceType::SDLGamepad);
         Bind(button, std::make_shared<Ship::SDLButtonToButtonMapping>(kPort, b.bitmask,
                                                                       static_cast<int32_t>(b.button)));
     }
     for (const AxisBind& a : kAxes) {
-        auto button = controller->GetButton(a.bitmask);
+        auto button = FindButton(controller, a.bitmask);
         if (!button) continue;
         button->ClearAllButtonMappingsForDeviceType(Ship::PhysicalDeviceType::SDLGamepad);
         Bind(button, std::make_shared<Ship::SDLAxisDirectionToButtonMapping>(
                          kPort, a.bitmask, static_cast<int32_t>(a.axis), kAxisPositive));
     }
+    ScheduleConfigSave();
     return true;
 }
 } // namespace
@@ -138,12 +157,13 @@ bool ApplyOcarina() {
 #endif
     CVarSetInteger(CVAR_SETTING("CustomOcarina.Enabled"), 1);
     for (const ButtonBind& b : kOcarinaButtons) {
-        auto button = controller->GetButton(b.bitmask);
+        auto button = FindButton(controller, b.bitmask);
         if (!button) continue;
         button->ClearAllButtonMappingsForDeviceType(Ship::PhysicalDeviceType::SDLGamepad);
         Bind(button, std::make_shared<Ship::SDLButtonToButtonMapping>(kPort, b.bitmask,
                                                                       static_cast<int32_t>(b.button)));
     }
+    ScheduleConfigSave();
     return true;
 }
 } // namespace

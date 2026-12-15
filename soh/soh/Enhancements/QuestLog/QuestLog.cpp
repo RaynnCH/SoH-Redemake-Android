@@ -210,6 +210,17 @@ bool Usable() {
            gSaveContext.gameMode == GAMEMODE_NORMAL;
 }
 
+// Pressing the visible Journal entry is explicit consent: it must open even
+// when the passive toast/card opt-in (QuestLog.Enabled) is off, and in
+// randomizer saves. Only the unsolicited UI stays behind Usable().
+bool JournalUsable() {
+    return gPlayState != nullptr && gSaveContext.gameMode == GAMEMODE_NORMAL;
+}
+
+int RowCount(int tab) {
+    return tab == 0 ? 16 : (tab == 2 ? 12 : 7);
+}
+
 bool Indonesian() {
     // 0 English, 1 Indonesian, 2 follow the game language (Settings > General > Language)
     const int mode = CVarGetInteger(kLang, 2);
@@ -785,9 +796,13 @@ extern "C" int QuestLog_IsOpen(void) {
 }
 
 extern "C" void QuestLog_OpenFromPause(void) {
-    if (!Usable()) {
+    if (!JournalUsable()) {
         return;
     }
+    Refresh();
+    sTab = 0;
+    sSel = sCurrent >= 0 ? sCurrent : 0;
+    sScroll = 0.0f;
     sJournalOpen = true;
     sTouch.active = false;
     // Sync the pad snapshot so a held button does not toggle the Journal straight back off.
@@ -820,18 +835,23 @@ extern "C" const char* QuestLog_GetHint(void) {
 extern "C" void QuestLog_Draw(void) {
     // Open Journal (from the Map page, C-Up, or the pause sidebar): draw it over any pause page.
     if (sJournalOpen) {
-        if (!Usable() || gPlayState->pauseCtx.state != 6) {
+        if (!JournalUsable() || gPlayState->pauseCtx.state == 0) {
             QuestLog_Close();
         } else if (RemakeControlsOverlay_IsMenuOpen()) {
-            TouchMenu_ClearPointers(); // menu on top owns the taps; do not replay them into the Journal later
+            // Never leave the Journal open-but-invisible: it would keep
+            // owning pause input while the SoH menu is on top.
+            QuestLog_Close();
             return;
+        } else if (gPlayState->pauseCtx.state != 6) {
+            return; // transient pause states: keep open, draw once settled
+        } else {
         } else {
             Refresh();
             if (sCurrent < 0) {
                 QuestLog_Close();
                 return;
             }
-            UpdateJournalInput(sTab == 0 ? kStepCount : kSideCount);
+            UpdateJournalInput(RowCount(sTab));
             if (sJournalOpen) {
                 ImGuiViewport* vp = ImGui::GetMainViewport();
                 DrawJournal(ImGui::GetForegroundDrawList(), vp->Pos, vp->Size.x, vp->Size.y);
@@ -854,7 +874,7 @@ extern "C" void QuestLog_Draw(void) {
     const PauseContext& pc = gPlayState->pauseCtx;
     const bool paused = pc.state == 6 && pc.pageIndex == PAUSE_MAP && pc.alpha > 200;
     if (paused) {
-        UpdateJournalInput(sTab == 0 ? kStepCount : kSideCount);
+        UpdateJournalInput(RowCount(sTab));
         if (sJournalOpen) {
             DrawJournal(dl, vp->Pos, W, H);
             return;

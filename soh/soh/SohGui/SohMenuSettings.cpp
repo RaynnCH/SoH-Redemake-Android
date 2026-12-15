@@ -885,6 +885,9 @@ void SohMenu::AddMenuSettings() {
                 { CVAR_SETTING("FreeLook.Enabled"), 1, 0 },
                 { CVAR_SETTING("Controls.RightStickAim"), 1, 0 },
                 { CVAR_ENHANCEMENT("Sprint"), 1, 0 },
+                { CVAR_COSMETIC("HUD.Minimap.PosType"), 2, 0 }, // anchor right, into the redemake minimap ring
+                { CVAR_COSMETIC("HUD.Minimap.PosX"), 0, 0 },
+                { CVAR_COSMETIC("HUD.Minimap.PosY"), -125, 0 },
             };
             const bool applied = CVarGetInteger(CVAR_SETTING("TouchControls.ProfileApplied"), 0) != 0;
             ImGui::TextWrapped("Applies the full ReDemake package: ReDemake touch controls, Glass pause, Quest "
@@ -907,9 +910,14 @@ void SohMenu::AddMenuSettings() {
                     CVarSetInteger(backup.c_str(), CVarGetInteger(TouchHud::BindingCvar(4, i), TouchHud::DefaultAction(4, i)));
                     CVarSetInteger(TouchHud::BindingCvar(4, i), TouchHud::DefaultAction(4, i));
                 }
-                RemakeGamepadPreset_Apply();
+                // Mark applied and persist BEFORE the gamepad preset: if the
+                // preset ever stalls or fails, the profile itself (touch
+                // style, Glass, Journal, bindings) must already be live and
+                // the button must flip to Re-apply/Undo on the next frame.
                 CVarSetInteger(CVAR_SETTING("TouchControls.ProfileApplied"), 1);
                 SetMobileIntegratedTouch();
+                Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
+                RemakeGamepadPreset_Apply();
                 Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
             }
             if (applied) {

@@ -27,6 +27,24 @@ static CustomMessage continueDungeonMsg =
                   TEXTBOX_TYPE_BLUE);
 
 extern "C" uint8_t Randomizer_GetSettingValue(RandomizerSettingKey randoSettingKey);
+extern "C" bool KaleidoScope_TabbedSavePanelActive(PlayState* play);
+extern "C" bool KaleidoScope_GlassEnabled(void);
+
+namespace {
+// The Tabbed/Glass pause panels draw the save prompt themselves and suppress
+// the message box draw. Message text only reaches TEXT_STATE_CHOICE while
+// being drawn, so with a panel up the choice gate below would never open and
+// Yes/No, OK and Back would all look dead. The panel already syncs
+// choiceIndex every frame, so a plain advance press is enough there.
+bool PanelPromptActive(PlayState* play) {
+    return play->pauseCtx.state == 7 &&
+           (KaleidoScope_TabbedSavePanelActive(play) || KaleidoScope_GlassEnabled());
+}
+bool ChoiceConfirmed(PlayState* play) {
+    return Message_ShouldAdvance(play) &&
+           (PanelPromptActive(play) || Message_GetState(&play->msgCtx) == TEXT_STATE_CHOICE);
+}
+} // namespace
 
 bool IsSceneDungeon(int16_t scene) {
     switch (scene) {
@@ -78,7 +96,7 @@ void HandleSaveMenu(bool* should, PlayState* play) {
                 play->state.input[0].press.button |= BTN_A;
                 play->state.input[0].cur.button |= BTN_A;
             }
-            if (Message_GetState(&play->msgCtx) == TEXT_STATE_CHOICE && Message_ShouldAdvance(play)) {
+            if (ChoiceConfirmed(play)) {
                 if (play->msgCtx.choiceIndex == 0) {
                     Audio_PlaySfxGeneral(NA_SE_SY_PIECE_OF_HEART, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
                                          &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
@@ -112,7 +130,7 @@ void HandleSaveMenu(bool* should, PlayState* play) {
                 play->state.input[0].press.button |= BTN_A;
                 play->state.input[0].cur.button |= BTN_A;
             }
-            if (Message_GetState(&play->msgCtx) == TEXT_STATE_CHOICE && Message_ShouldAdvance(play)) {
+            if (ChoiceConfirmed(play)) {
                 switch (play->msgCtx.choiceIndex) {
                     case 0:
                         // Continue

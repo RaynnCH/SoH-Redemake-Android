@@ -326,6 +326,8 @@ OTRGlobals::OTRGlobals() {
         BTN_CUSTOM_OCARINA_PITCH_UP,
         BTN_CUSTOM_OCARINA_PITCH_DOWN,
         BTN_CUSTOM_JUMP,
+        static_cast<CONTROLLERBUTTONS_T>(0x02000000), // BTN_CUSTOM_MAP (Open Map)
+        static_cast<CONTROLLERBUTTONS_T>(0x10000000), // BTN_CUSTOM_SPRINT
     }));
     context->InitControlDeck(controlDeck);
 #if defined(__IOS__) && !defined(__TVOS__)

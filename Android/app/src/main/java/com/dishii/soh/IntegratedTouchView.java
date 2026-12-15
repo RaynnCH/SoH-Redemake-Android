@@ -39,6 +39,9 @@ final class IntegratedTouchView extends View {
             float sx = Math.max(-1f, Math.min(1f, swipePendX / range * swipeSens));
             float sy = Math.max(-1f, Math.min(1f, swipePendY / range * swipeSens));
             swipePendX = 0; swipePendY = 0;
+            // Carousel open: look input is frozen so accumulated pitch cannot
+            // slam the camera when the strip closes.
+            if (ringOpen()) { host.integratedLook(0, 0, false); postOnAnimation(this); return; }
             host.integratedLook(sx, swipeInvertY ? -sy : sy, true);
             postOnAnimation(this);
         }
@@ -104,7 +107,7 @@ final class IntegratedTouchView extends View {
                    boolean swipeLook, float swipeSens, boolean swipeInvertY) {
         if (mode != nextMode) {
             cancelInputs(); editing = false; mode = nextMode;
-            placement = TouchLayout.decode(preferences.getString("preset" + mode, ""));
+            placement = TouchLayout.decode(preferences.getString(mode == 4 ? "preset4r2" : "preset" + mode, ""));
             shown = true;
         }
         boolean nextEnabled = enabled && nextMode > 0;
@@ -135,7 +138,7 @@ final class IntegratedTouchView extends View {
         announceForAccessibility("Drag controls to move them. Add brings back a removed control, Remove hides the selected one, minus and plus resize it, corner handles also resize. Save, Reset and Cancel are at the top.");
     }
     private void finishEditing(boolean save) {
-        if (save) preferences.edit().putString("preset" + mode, placement.encode()).apply();
+        if (save) preferences.edit().putString(mode == 4 ? "preset4r2" : "preset" + mode, placement.encode()).apply();
         else placement = saved;
         editing = false; dragged = null; dragPointer = -1; resizeCorner = -1; gestureStart = null;
         cancelInputs(); layoutControls(); invalidate();
@@ -385,19 +388,23 @@ final class IntegratedTouchView extends View {
                 add("r", "R",0x10,-1,gray,triggerX,.30f,78,46,-1);
                 add("l", "Extra",0x20,-1,gray,.055f,.40f,52,27,-1);
             } else if (mode == 4) {
-                // ReDemake: GameCube-style face cluster (big A, ring of smaller buttons) plus remake extras
-                // (LB/LT/RB/RT corners and quick item). Round ring buttons with live item icons.
+                // redemake: original-inspired circular ornate layout. Big attack
+                // ring bottom-right, curved item chips around it, circular
+                // shoulder chips, minimap ring top-right (tap toggles the native
+                // minimap, which Apply Profile anchors into the ring), left
+                // LB/LT/Back column clear of hearts and the stick.
+                // Bindings are untouched: geometry only.
                 float W=getWidth(),H=getHeight();
-                dockedFace("b","Y",0x4000,0,0xffa13d42,34,40,72);
-                dockedFace("a","A",0x8000,9,0xff22707b,122,52,50);
-                dockedFace("cd","X",4,2,0xff715b96,52,128,50);
-                dockedFace("l","B",0x20,-1,0xff537397,128,124,50);
-                float lx=(left+20*unit)/W, rx=(W-right-20*unit)/W;
-                add("cl","LB \u25ce",2,1,0xff626b78,(left+44*unit)/W,.28f,72,30,-1);
-                add("z","LT \u25ce",0x2000,-1,0xff626b78,(left+44*unit)/W,.40f,72,30,-1);
-                add("r","RB \u25ce",1,3,0xff626b78,(W-right-44*unit)/W,.28f,72,30,-1);
-                add("fairy","RT \u25ce",8,-1,0xff626b78,(W-right-44*unit)/W,.40f,72,30,-1);
-                face("cr","Back",0x10,-1,0xff626b78,lx,.52f,34);
+                dockedFace("b","Y",0x4000,0,0xffa13d42,18,36,88);
+                dockedFace("cd","X",4,2,0xff715b96,35,116,54);
+                dockedFace("a","A",0x8000,9,0xff22707b,119,53,54);
+                dockedFace("l","B",0x20,-1,0xff537397,95,119,54);
+                face("cl","LB",2,1,0xff626b78,(left+36*unit)/W,(top+101*unit)/H,54);
+                face("z","LT",0x2000,-1,0xff626b78,(left+36*unit)/W,(top+167*unit)/H,54);
+                face("cr","Back",0x10,-1,0xff626b78,(left+100*unit)/W,(top+101*unit)/H,46);
+                face("r","RB",1,3,0xff626b78,(W-right-138*unit)/W,(top+42*unit)/H,50);
+                face("fairy","RT",8,-1,0xff626b78,(W-right-138*unit)/W,(top+104*unit)/H,50);
+                face("map","Map",0x10000,-1,0xff626b78,(W-right-58*unit)/W,(top+58*unit)/H,104);
             } else {
                 // Match ReTuned's Nintendo/Modern preset in density-independent,
                 // edge-anchored coordinates rather than stretching a diamond.
@@ -415,13 +422,19 @@ final class IntegratedTouchView extends View {
             // D-pad items use SOH's four existing extra equipment slots.
             if (modern()) {
                 float padTop=TouchLayout.modernDpadTop(getHeight(),top,bottom,unit);
-                add("pad","D-pad",0,-1,gray,(left+42*unit)/getWidth(),(padTop+42*unit)/getHeight(),84,84,-1);
+                if (mode == 4) {
+                    // Four separate circular D-pad buttons above-left of the attack ring.
+                    add("pad","D-pad",0,-1,gray,(getWidth()-right-196*unit)/getWidth(),(top+150*unit)/getHeight(),112,112,-1);
+                } else {
+                    add("pad","D-pad",0,-1,gray,(left+42*unit)/getWidth(),(padTop+42*unit)/getHeight(),84,84,-1);
+                }
                 modernDpad.set(find("pad").bounds);
-                float arm=modernDpad.width()/3, armUnits=arm/unit;
-                face("du","▲",0x800,4,gray,modernDpad.centerX()/getWidth(),(modernDpad.top+arm/2)/getHeight(),armUnits);
-                face("dd","▼",0x400,5,gray,modernDpad.centerX()/getWidth(),(modernDpad.bottom-arm/2)/getHeight(),armUnits);
-                face("dl","◀",0x200,6,gray,(modernDpad.left+arm/2)/getWidth(),modernDpad.centerY()/getHeight(),armUnits);
-                face("dr","▶",0x100,7,gray,(modernDpad.right-arm/2)/getWidth(),modernDpad.centerY()/getHeight(),armUnits);
+                float arm=modernDpad.width()*(mode==4?.357f:1f/3f), armUnits=arm/unit;
+                float off = modernDpad.width()*(mode==4?.321f:1f/3f);
+                face("du","▲",0x800,4,gray,modernDpad.centerX()/getWidth(),(modernDpad.centerY()-off)/getHeight(),armUnits);
+                face("dd","▼",0x400,5,gray,modernDpad.centerX()/getWidth(),(modernDpad.centerY()+off)/getHeight(),armUnits);
+                face("dl","◀",0x200,6,gray,(modernDpad.centerX()-off)/getWidth(),modernDpad.centerY()/getHeight(),armUnits);
+                face("dr","▶",0x100,7,gray,(modernDpad.centerX()+off)/getWidth(),modernDpad.centerY()/getHeight(),armUnits);
             } else {
                 face("du","▲",0x800,4,gray,.12f,.43f,28);
                 face("dd","▼",0x400,5,gray,.12f,.59f,28);
@@ -430,7 +443,7 @@ final class IntegratedTouchView extends View {
             }
             add("start","Start",0x1000,-1,gray,.54f,.925f,54,22,-1);
             add("settings","Settings",0,-1,gray,.43f,.925f,58,22,-1);
-            if (mode >= 2 || (mode == 1 && (state & 32) != 0)) {
+            if (mode != 4 && (mode >= 2 || (mode == 1 && (state & 32) != 0))) {
                 Control start = find("start"), settings = find("settings");
                 float gap = start != null && settings != null
                         ? Math.max(8*unit,start.bounds.left-settings.bounds.right) : 8*unit;
@@ -443,8 +456,9 @@ final class IntegratedTouchView extends View {
                     add(mode==3?"cu":"fairy","Fairy",8,8,gray,fairyX,fairyY,36,28,-1);
                 }
             }
-            add("move","Move",0,-1,gray,modern()?(left+75*unit)/getWidth():.15f,
-                    modern()?(getHeight()-bottom-75*unit)/getHeight():.80f,modern()?150:132,modern()?150:132,0);
+            add("move","Move",0,-1,gray,mode==4?(left+74*unit)/getWidth():modern()?(left+75*unit)/getWidth():.15f,
+                    mode==4?(getHeight()-bottom-74*unit)/getHeight():modern()?(getHeight()-bottom-75*unit)/getHeight():.80f,
+                    mode==4?122:modern()?150:132,mode==4?122:modern()?150:132,0);
             if (mode != 1 || editing || (state & 16) != 0)
                 add("look","Look",0,-1,gray,mode==3?.62f:mode==4?.60f:.59f,mode==3?.62f:mode==4?.40f:.69f,modern()?150:120,modern()?150:120,1);
         }
@@ -474,7 +488,7 @@ final class IntegratedTouchView extends View {
         boolean faceKey = c.key.equals("a") || c.key.equals("cd") || c.key.equals("b") || c.key.equals("l");
         float bx = faceKey ? c.bounds.centerX() : c.bounds.centerX() + radius*.72f;
         float by = faceKey ? c.bounds.bottom - radius*.34f : c.bounds.centerY() - radius*.72f;
-        if (!faceKey) {
+        if (!faceKey || mode == 4) {
             paint.setStyle(Paint.Style.FILL); paint.setColor(0xf0161b24); canvas.drawCircle(bx,by,r,paint);
             paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(1.2f*unit); paint.setColor(0xffe6c97a); canvas.drawCircle(bx,by,r,paint);
         }
@@ -517,7 +531,12 @@ final class IntegratedTouchView extends View {
         paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(Math.max(1.6f*unit,u*.16f));
         paint.setStrokeCap(Paint.Cap.ROUND); paint.setColor(0xfff2ead0);
         android.graphics.Path path = new android.graphics.Path();
-        if (c.mask == 0x2000) { // target reticle
+        if (c.mask == 0x4000) { // attack: original diagonal sword glyph
+            canvas.drawLine(cx-u*.9f,cy+u*.9f,cx+u*.85f,cy-u*.85f,paint);
+            canvas.drawLine(cx+u*.85f,cy-u*.85f,cx+u*.35f,cy-u*1.15f,paint);
+            canvas.drawLine(cx-u*.55f,cy+u*.25f,cx-u*.25f,cy+u*.55f,paint); // guard
+            canvas.drawCircle(cx-u*1.05f,cy+u*1.05f,u*.22f,paint); // pommel
+        } else if (c.mask == 0x2000) { // target reticle
             canvas.drawCircle(cx,cy,u*.8f,paint);
             canvas.drawLine(cx,cy-u*1.3f,cx,cy-u*.5f,paint); canvas.drawLine(cx,cy+u*.5f,cx,cy+u*1.3f,paint);
             canvas.drawLine(cx-u*1.3f,cy,cx-u*.5f,cy,paint); canvas.drawLine(cx+u*.5f,cy,cx+u*1.3f,cy,paint);
@@ -570,9 +589,13 @@ final class IntegratedTouchView extends View {
         float length=(float)Math.hypot(c.dx,c.dy);
         if(length>1){c.dx/=length;c.dy/=length;}
         if(c.stick==0) host.integratedTouchStick(Math.round(c.dx*85),Math.round(-c.dy*85));
+        else if(ringOpen()) host.integratedLook(0,0,false);
         else host.integratedLook(c.dx,c.dy,true);
     }
     private boolean isFloating(Control c) {
+        // redemake keeps the big ornate stick anchored bottom-left, like the
+        // reference layout; the floating setting applies to other styles.
+        if (mode == 4 && c.stick == 0) return false;
         return c.stick == 0 ? floatingLeft : c.stick == 1 && floatingRight;
     }
 
@@ -625,6 +648,17 @@ final class IntegratedTouchView extends View {
         if (round && c.stick < 0) {
             paint.setColor((Math.round(opacity * 210) << 24) | (c.color & 0xffffff));
             canvas.drawCircle(cx, cy, r - 6f * unit, paint);
+            if (mode == 4) {
+                // Teal arc segments between the cardinal rivets, gold hairline inside.
+                paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(2.2f * unit);
+                paint.setColor((Math.round(opacity * (down ? 255 : 225)) << 24) | 0x2fd8c8);
+                RectF arc = new RectF(cx-r+2.5f*unit, cy-r+2.5f*unit, cx+r-2.5f*unit, cy+r-2.5f*unit);
+                for (int i = 0; i < 4; i++) canvas.drawArc(arc, i*90f+14f, 62f, false, paint);
+                paint.setStrokeWidth(1f * unit);
+                paint.setColor((Math.round(opacity * 200) << 24) | 0xe6c97a);
+                canvas.drawCircle(cx, cy, r - 7.5f * unit, paint);
+                paint.setStyle(Paint.Style.FILL);
+            }
             drawDiamond(canvas, cx, c.bounds.top + 1.5f * unit, 3f * unit, gold);
             drawDiamond(canvas, cx, c.bounds.bottom - 1.5f * unit, 3f * unit, gold);
             // Ornament ring: small triangles at the cardinal points, Triforce
@@ -634,7 +668,7 @@ final class IntegratedTouchView extends View {
                 drawTriangle(canvas, cx + (float) Math.cos(a) * (r - 1f * unit),
                         cy + (float) Math.sin(a) * (r - 1f * unit), 3.4f * unit, a, gold);
             }
-            if (c.bounds.width() >= 64 * unit) {
+            if (mode != 4 && c.bounds.width() >= 64 * unit) {
                 float tr = 4.2f * unit, ty = c.bounds.top - 2f * unit;
                 drawTriangle(canvas, cx, ty - tr * .6f, tr, -Math.PI / 2, gold);
                 drawTriangle(canvas, cx - tr * .95f, ty + tr * .7f, tr, -Math.PI / 2, gold);
@@ -670,6 +704,7 @@ final class IntegratedTouchView extends View {
         return key.equals("pad") ? placement.isDpadVisible() : placement.isVisible(key);
     }
     private void drawModernDpad(Canvas canvas) {
+        if (mode == 4) return; // redemake draws four circular D-pad chips instead
         if (!modern() || !(shown || editing) || (!editing && ((state&1)!=0 || !placement.isDpadVisible()))) return;
         float alpha = editing ? (placement.isDpadVisible() ? .75f : .25f) : opacity;
         if (alpha != lastDpadOpacity) {
@@ -706,7 +741,7 @@ final class IntegratedTouchView extends View {
         if (editing) { paint.setColor(0xee080b12); canvas.drawRect(0,0,getWidth(),getHeight(),paint); }
         drawModernDpad(canvas);
         for (Control c : controls) {
-            if (modern() && (c.key.equals("pad") || isDpadDirection(c.key))) continue;
+            if (modern() && (c.key.equals("pad") || (mode != 4 && isDpadDirection(c.key)))) continue;
             boolean visible = controlVisible(c.key);
             if (!editing && !visible) continue;
             // The N64 layout keeps its original C-buttons; free camera is a
@@ -720,13 +755,15 @@ final class IntegratedTouchView extends View {
             if(c.stick>=0 && !editing && isFloating(c) && !down) continue;
             // Item-bearing centers remain transparent so native HD icon textures show through.
             boolean hasContent = !editing && c.slot >= 0 && (state & (1 << (8+c.slot))) != 0;
-            boolean footer = c.key.equals("settings") || c.key.equals("start") || c.key.equals("map");
+            boolean footer = c.key.equals("settings") || c.key.equals("start") || (c.key.equals("map") && mode != 4);
+            boolean minimapRing = mode == 4 && c.key.equals("map");
             int alpha = editing ? (visible ? 190 : 45)
                     : Math.round(255 * opacity * (hasContent ? .12f : footer ? .34f : .58f));
             boolean transparentBase = c.stick >= 0 && (transparentSticks || isFloating(c)) && !editing;
             if (transparentBase) alpha = 0;
             boolean round = c.stick>=0 || Math.abs(c.bounds.width()-c.bounds.height())<.5f;
-            drawOrnamentChip(canvas, c, down, alpha, hasContent, footer, round, transparentBase);
+            drawOrnamentChip(canvas, c, down, minimapRing ? Math.round(255*opacity) : alpha,
+                    minimapRing || hasContent, footer, round, transparentBase);
             boolean ring = mode == 4 && !editing && c.stick < 0 && round && badgeFor(c.key) != null;
             paint.setStyle(Paint.Style.FILL);paint.setColor(Color.WHITE);
             float buttonScale = Math.min(c.bounds.width(),c.bounds.height()) / (c.key.equals("a") && mode==2 ? 74*unit : 58*unit);
@@ -734,15 +771,19 @@ final class IntegratedTouchView extends View {
             paint.setTextAlign(hasContent ? Paint.Align.RIGHT : Paint.Align.CENTER);
             paint.setTextSize((faceLetter ? (hasContent ? 13 : c.key.equals("a") && mode==2 ? 31 : 24)*buttonScale : 13)*unit);
             if(c.stick>=0&&!editing) {
+                float knobR = mode==4 ? c.bounds.width()*.19f : 13*unit;
                 paint.setColor((Math.round(opacity*235)<<24)|0x1a2029);
-                canvas.drawCircle(c.cx+c.dx*c.bounds.width()*.34f,c.cy+c.dy*c.bounds.height()*.34f,13*unit,paint);
+                canvas.drawCircle(c.cx+c.dx*c.bounds.width()*.34f,c.cy+c.dy*c.bounds.height()*.34f,knobR,paint);
                 paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.6f*unit);
                 paint.setColor((Math.round(opacity*255)<<24)|0xe6c97a);
-                canvas.drawCircle(c.cx+c.dx*c.bounds.width()*.34f,c.cy+c.dy*c.bounds.height()*.34f,13*unit,paint);
-                canvas.drawCircle(c.cx+c.dx*c.bounds.width()*.34f,c.cy+c.dy*c.bounds.height()*.34f,9.5f*unit,paint);
+                canvas.drawCircle(c.cx+c.dx*c.bounds.width()*.34f,c.cy+c.dy*c.bounds.height()*.34f,knobR,paint);
+                paint.setColor((Math.round(opacity*255)<<24)|(mode==4?0x2fd8c8:0xe6c97a));
+                canvas.drawCircle(c.cx+c.dx*c.bounds.width()*.34f,c.cy+c.dy*c.bounds.height()*.34f,knobR*.72f,paint);
                 drawDiamond(canvas,c.cx+c.dx*c.bounds.width()*.34f,c.cy+c.dy*c.bounds.height()*.34f,3.2f*unit,
                         (Math.round(opacity*255)<<24)|0xe6c97a);
                 paint.setStyle(Paint.Style.FILL);paint.setColor(Color.WHITE);
+            } else if (minimapRing) {
+                // Ring only: the native minimap shows through the transparent centre.
             } else if ((c.key.equals("fairy") || c.key.equals("map") || (mode==3&&c.key.equals("cu"))) && (c.slot == 8 || c.mask == 0x10000)) {
                 Typeface letters = paint.getTypeface();
                 if (iconTypeface != null) paint.setTypeface(iconTypeface);
@@ -800,19 +841,6 @@ final class IntegratedTouchView extends View {
             canvas.drawText(selectedControl==null?"Drag to move · Add/Remove controls · -/+ or corner handles resize":
                     "Selected: "+controlName(selectedControl)+" · "+(controlVisible(selected)?"On":"Off"),
                     getWidth()/2,panelY-12*panelUnit,paint);
-        }
-        if (mode == 4 && !editing && (state & 1) == 0) {
-            String[] hints = {"Move", "Look", "LT Target", "X Attack", "Y Jump", "B Put Away"};
-            float hx = left + 6*unit, hy = getHeight() - bottom - 12*unit;
-            paint.setTextAlign(Paint.Align.LEFT); paint.setTextSize(11*unit);
-            for (String hint : hints) {
-                float w = paint.measureText(hint) + 16*unit;
-                paint.setStyle(Paint.Style.FILL); paint.setColor(0x6610141c);
-                canvas.drawRoundRect(hx, hy - 9*unit, hx + w, hy + 6*unit, 8*unit, 8*unit, paint);
-                paint.setColor(0xd9f2ead0);
-                canvas.drawText(hint, hx + 8*unit, hy + 2*unit, paint);
-                hx += w + 6*unit;
-            }
         }
         publishLayout(); postInvalidateOnAnimation();
     }
@@ -924,6 +952,14 @@ final class IntegratedTouchView extends View {
         announceForAccessibility((visible?"Shown ":"Hidden ")+controlName(c));
     }
     private Control find(String key){for(Control c:controls)if(c.key.equals(key))return c;return null;}
+    private boolean containsControl(Control c, float x, float y) {
+        if (mode == 4 && Math.abs(c.bounds.width()-c.bounds.height()) < .5f) {
+            float r = c.bounds.width()/2 + 4*unit;
+            float dx = x-c.bounds.centerX(), dy = y-c.bounds.centerY();
+            return dx*dx + dy*dy <= r*r;
+        }
+        return c.bounds.contains(x,y);
+    }
     @Override public boolean onTouchEvent(MotionEvent e) {
         if(!enabled||suspended)return false;
         if(e.getActionMasked()==MotionEvent.ACTION_DOWN&&chromePointer>=0){
@@ -936,7 +972,7 @@ final class IntegratedTouchView extends View {
         int action=e.getActionMasked(),index=e.getActionIndex(),id=e.getPointerId(index);
         if(action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_POINTER_DOWN) {
             float x=e.getX(index),y=e.getY(index);Control chosen=null;
-            for(Control c:controls)if(!c.key.equals("pad")&&placement.isVisible(c.key)&&c.stick<0&&c.pointer<0&&c.bounds.contains(x,y)&&
+            for(Control c:controls)if(!c.key.equals("pad")&&placement.isVisible(c.key)&&c.stick<0&&c.pointer<0&&containsControl(c,x,y)&&
                     ((state&1)==0||c.key.equals("settings")||c.key.equals("eye"))){chosen=c;break;}
             if(chosen==null && ringOpen() && ringPointer<0){
                 if(stripBegin(x,y)){ringPointer=id;return true;}
