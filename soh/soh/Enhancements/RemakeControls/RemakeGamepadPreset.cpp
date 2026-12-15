@@ -44,7 +44,7 @@ const AxisBind kAxes[] = {
     { BTN_CUP, SDL_CONTROLLER_AXIS_TRIGGERRIGHT }, // RT: use the focused item
 };
 // Slots that must end up with no gamepad binding so no button works twice.
-const CONTROLLERBUTTONS_T kClearOnly[] = { BTN_CUSTOM_MAP };
+const CONTROLLERBUTTONS_T kClearOnly[] = { static_cast<CONTROLLERBUTTONS_T>(0x02000000) /* BTN_CUSTOM_MAP */ };
 
 void Bind(const std::shared_ptr<Ship::ControllerButton>& button,
           const std::shared_ptr<Ship::ControllerButtonMapping>& mapping) {
