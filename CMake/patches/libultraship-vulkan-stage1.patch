@@ -77,10 +77,10 @@ diff --git a/src/fast/Fast3dWindow.cpp b/src/fast/Fast3dWindow.cpp
  }
  
  Fast3dWindow::Fast3dWindow(std::shared_ptr<Ship::Gui> gui)
-@@ -101,7 +110,63 @@
+@@ -101,6 +110,63 @@
          Ship::Context::GetRawInstance()->GetConfig()->GetInt("Shortcuts.MouseCapture", Ship::KbScancode::LUS_KB_F2));
  
- +    if (Ship::Context::GetRawInstance()->GetConfig()->GetInt("Window.Backend.Id", -1) ==
++    if (Ship::Context::GetRawInstance()->GetConfig()->GetInt("Window.Backend.Id", -1) ==
 +        WindowBackend::FAST3D_SDL_VULKAN) {
 +        // The game only initializes file logging later (Initialize()),
 +        // after this window init, so every Vulkan probe/trial-init log
@@ -141,7 +141,7 @@ diff --git a/src/fast/Fast3dWindow.cpp b/src/fast/Fast3dWindow.cpp
      mGfxDebugger = std::make_shared<GfxDebugger>();
      mInterpreter->SetGfxDebugger(mGfxDebugger);
      mInterpreter->Init(mWindowManagerApi, mRenderingApi, Ship::Context::GetRawInstance()->GetName().c_str(),
-@@ -143,16 +208,31 @@
+@@ -143,16 +209,31 @@
              mRenderingApi = new GfxRenderingAPIDX11(static_cast<GfxWindowBackendDXGI*>(mWindowManagerApi));
              break;
  #endif
@@ -179,7 +179,7 @@ diff --git a/src/fast/Fast3dWindow.cpp b/src/fast/Fast3dWindow.cpp
              break;
  #endif
          default:
-@@ -401,6 +481,8 @@
+@@ -401,6 +482,8 @@
              return "OpenGL";
          case WindowBackend::FAST3D_SDL_METAL:
              return "Metal";
