@@ -1606,7 +1606,7 @@ diff --git a/src/fast/backends/gfx_vulkan.cpp b/src/fast/backends/gfx_vulkan.cpp
 new file mode 100644
 --- /dev/null
 +++ b/src/fast/backends/gfx_vulkan.cpp
-@@ -0,0 +1,2194 @@
+@@ -0,0 +1,2244 @@
 +#include "fast/backends/gfx_vulkan.h"
 +
 +// gfx_sdl.h uses SDL types (SDL_Event, SDL_Rect, ...) without including
@@ -1793,6 +1793,8 @@ new file mode 100644
 +
 +    bool useAlpha = false;
 +    bool firstPresentLogged = false;
++    uint32_t presentedFrames = 0;
++    bool viewportLogged = false;
 +    bool firstShaderLogged = false;
 +    uint32_t uploadCount = 0;
 +    int viewportX = 0, viewportY = 0, viewportW = 0, viewportH = 0;
@@ -2394,7 +2396,20 @@ new file mode 100644
 +    createInfo.imageArrayLayers = 1;
 +    createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 +    createInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-+    createInfo.preTransform = capabilities.currentTransform;
++    // Android surfaces are usually naturally portrait, so
++    // currentTransform is ROTATE_90 even for a landscape window.
++    // Rendering unrotated into a ROTATE_90 pre-transformed swapchain
++    // makes the compositor rotate/squash the image (observed on
++    // Adreno 610: black screen with a small flattened strip).
++    // Prefer IDENTITY and let the compositor handle rotation.
++    VkSurfaceTransformFlagBitsKHR preTransform = capabilities.currentTransform;
++    if ((capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0) {
++        preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
++    }
++    SPDLOG_INFO("Vulkan: surface transforms supported {:#x} current {:#x} chosen preTransform {:#x}",
++                static_cast<uint32_t>(capabilities.supportedTransforms),
++                static_cast<uint32_t>(capabilities.currentTransform), static_cast<uint32_t>(preTransform));
++    createInfo.preTransform = preTransform;
 +    createInfo.compositeAlpha = compositeAlpha;
 +    createInfo.presentMode = chosenPresentMode;
 +    createInfo.clipped = VK_TRUE;
@@ -3325,6 +3340,15 @@ new file mode 100644
 +    if (cmd.viewport.width <= 0.0f || cmd.viewport.height <= 0.0f) {
 +        return;
 +    }
++    if (!mImpl->viewportLogged) {
++        mImpl->viewportLogged = true;
++        SPDLOG_INFO("Vulkan: first draw fb {} {}x{} viewport {} {} {}x{} -> swapchain {}x{} scale {} offset {} {}",
++                    mImpl->currentFramebuffer, fbWidth, fbHeight, mImpl->viewportX, mImpl->viewportY, vpW, vpH,
++                    mSwapchainWidth, mSwapchainHeight, scale, offsetX, offsetY);
++        if (auto logger = spdlog::default_logger()) {
++            logger->flush();
++        }
++    }
 +
 +    int scX = 0, scY = 0, scW = static_cast<int>(fbWidth), scH = static_cast<int>(fbHeight);
 +    if (mImpl->scissorSet && mImpl->scissorW > 0 && mImpl->scissorH > 0) {
@@ -3511,8 +3535,19 @@ new file mode 100644
 +        }
 +        if (firstFrame) {
 +            mImpl->firstPresentLogged = true;
-+            VulkanStepLog("first frame presented, clearing Vulkan attempt marker");
++            VulkanStepLog("first frame presented (attempt marker clears after 600 frames)");
++        }
++        mImpl->presentedFrames++;
++        if (mImpl->presentedFrames == 600) {
++            VulkanStepLog("600 frames presented, clearing Vulkan attempt marker");
 +            SetVulkanAttemptPending(false);
++        }
++        if (mImpl->presentedFrames % 300 == 0) {
++            SPDLOG_INFO("Vulkan: presented {} frames, last frame {} draws", mImpl->presentedFrames,
++                        mImpl->draws.size());
++            if (auto logger = spdlog::default_logger()) {
++                logger->flush();
++            }
 +        }
 +    };
 +
@@ -3520,6 +3555,21 @@ new file mode 100644
 +        SPDLOG_ERROR("Vulkan: acquired image index {} out of range ({})", imageIndex, mFramebuffers.size());
 +        submitAndPresent(false);
 +        return;
++    }
++
++    // Pre-create pipelines and samplers before recording: creating
++    // them inside the render pass is legal Vulkan, but some Android
++    // drivers are happier compiling outside command recording.
++    for (const DrawCmd& cmd : mImpl->draws) {
++        GetOrCreatePipeline(device, reinterpret_cast<VkRenderPass>(mRenderPass), mImpl->pipelineLayout, cmd.program,
++                            cmd.pipelineKey);
++        for (uint32_t i = 0; i < SHADER_MAX_TEXTURES; i++) {
++            auto texIt = mImpl->textures.find(cmd.textureIds[i]);
++            if (texIt != mImpl->textures.end()) {
++                GetOrCreateSampler(device, mImpl->samplers, texIt->second.linearFilter, texIt->second.cms,
++                                   texIt->second.cmt);
++            }
++        }
 +    }
 +
 +    vkResetDescriptorPool(device, mImpl->descriptorPool, 0);
