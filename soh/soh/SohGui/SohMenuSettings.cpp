@@ -34,6 +34,8 @@ extern "C" {
 #include "variables.h"
 }
 
+extern "C" int RemakeGamepadPreset_Apply(void);
+
 namespace SohGui {
 
 extern std::shared_ptr<SohMenu> mSohMenu;
@@ -802,7 +804,7 @@ void SohMenu::AddMenuSettings() {
         .Options(ComboboxOptions().DefaultIndex(0).ComboMap(redemakeIconLayouts).Tooltip(
             "Only for the ReDemake icon style. Default uses ReDemake's light keys with Xbox letters. Xbox uses the "
             "Xbox colours and letters, PlayStation uses cross / circle / square / triangle, Switch uses the Switch "
-            "letters. In all of them X (Square) attacks and Y (Triangle) jumps."));
+            "letters. In all of them Y (Triangle) attacks and X (Square) jumps."));
     AddWidget(path, "ReDemake Button Layout", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_ENHANCEMENT("RemakeHudLayoutAll"))
         .PreFunc([](WidgetInfo& info) {
@@ -881,6 +883,7 @@ void SohMenu::AddMenuSettings() {
                 { CVAR_ENHANCEMENT("RemakeControls"), 1, 1 },
                 { CVAR_ENHANCEMENT("ManualJump"), 0, 0 }, // jump is X/C-Down in the redemake layout
                 { CVAR_SETTING("FreeLook.Enabled"), 1, 0 },
+                { CVAR_SETTING("Controls.RightStickAim"), 1, 0 },
                 { CVAR_ENHANCEMENT("Sprint"), 1, 0 },
             };
             const bool applied = CVarGetInteger(CVAR_SETTING("TouchControls.ProfileApplied"), 0) != 0;
@@ -895,6 +898,16 @@ void SohMenu::AddMenuSettings() {
                     CVarSetInteger(backup.c_str(), CVarGetInteger(value.cvar, value.fallback));
                     CVarSetInteger(value.cvar, value.applied);
                 }
+                // Reset the redemake touch bindings to the exact source preset
+                // (a stale customized style-4 binding must not survive Apply),
+                // and apply the ReDemake gamepad layout (also turns on
+                // Right Stick Aiming). Bindings are backed up for Undo.
+                for (int i = 0; i < TouchHud::BindingCount; i++) {
+                    const std::string backup = std::string(TouchHud::BindingCvar(4, i)) + ".ProfileBackup";
+                    CVarSetInteger(backup.c_str(), CVarGetInteger(TouchHud::BindingCvar(4, i), TouchHud::DefaultAction(4, i)));
+                    CVarSetInteger(TouchHud::BindingCvar(4, i), TouchHud::DefaultAction(4, i));
+                }
+                RemakeGamepadPreset_Apply();
                 CVarSetInteger(CVAR_SETTING("TouchControls.ProfileApplied"), 1);
                 SetMobileIntegratedTouch();
                 Ship::Context::GetRawInstance()->GetWindow()->GetGui()->SaveConsoleVariablesNextFrame();
@@ -905,6 +918,11 @@ void SohMenu::AddMenuSettings() {
                     for (const auto& value : kProfile) {
                         const std::string backup = std::string(value.cvar) + ".ProfileBackup";
                         CVarSetInteger(value.cvar, CVarGetInteger(backup.c_str(), value.fallback));
+                    }
+                    for (int i = 0; i < TouchHud::BindingCount; i++) {
+                        const std::string backup = std::string(TouchHud::BindingCvar(4, i)) + ".ProfileBackup";
+                        CVarSetInteger(TouchHud::BindingCvar(4, i),
+                                       CVarGetInteger(backup.c_str(), TouchHud::DefaultAction(4, i)));
                     }
                     CVarSetInteger(CVAR_SETTING("TouchControls.ProfileApplied"), 0);
                     SetMobileIntegratedTouch();
@@ -1105,7 +1123,7 @@ void SohMenu::AddMenuSettings() {
         {{0,"Off"},{1,"C-left"},{2,"C-down"},{3,"C-right"}},
         {{0,"Off"},{1,"X"},{2,"Y"},{3,"Z"}},
         {{0,"Off"},{1,"X"},{2,"Y"},{3,"ZR"}},
-        {{0,"Off"},{1,"Quick item left (LB)"},{2,"Y"},{3,"Quick item right"}}
+        {{0,"Off"},{1,"Quick item left (LB)"},{2,"X"},{3,"Quick item right"}}
     };
     for (int style=1; style<=4; ++style) {
         AddWidget(path,"Jump Button##TouchJump"+std::to_string(style),WIDGET_CVAR_COMBOBOX)
@@ -1128,7 +1146,7 @@ void SohMenu::AddMenuSettings() {
         {{0,"Off"},{1,"C-left"},{2,"C-down"},{3,"C-right"},{4,"L"},{5,"R"}},
         {{0,"Off"},{1,"X"},{2,"Y"},{3,"Z"},{4,"L"},{5,"R"}},
         {{0,"Off"},{1,"X"},{2,"Y"},{3,"ZR"},{4,"L"},{5,"R"}},
-        {{0,"Off"},{1,"LB"},{2,"Y"},{3,"Quick item right"},{4,"B"},{5,"RB"}}
+        {{0,"Off"},{1,"LB"},{2,"X"},{3,"Quick item right"},{4,"B"},{5,"RB"}}
     };
     for (int style=1; style<=4; ++style) {
         AddWidget(path,"Sprint Button##TouchSprint"+std::to_string(style),WIDGET_CVAR_COMBOBOX)
@@ -1186,7 +1204,7 @@ void SohMenu::AddMenuSettings() {
         {"A", "B", "C-left", "C-down", "C-right", "C-up", "Z", "L", "R", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Start", "Fairy / utility", "Map"},
         {"A", "B", "Y", "Z", "X", "C-up", "L", "Extra", "R", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Start", "Fairy / utility", "Map"},
         {"A", "B", "X", "Y", "ZR", "Fairy", "ZL", "L", "R", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Start", "Fairy / utility", "Map"},
-        {"A", "X (attack)", "LB (quick item)", "Y (jump)", "Quick item right", "C-up (unused)", "LT", "B", "RB", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Start", "RT (use item)", "Map"}
+        {"A", "Y (attack)", "LB (quick item)", "X (jump)", "Quick item right", "C-up (unused)", "LT", "B", "RB", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Start", "RT (use item)", "Map"}
     };
     for (int style=1; style<=4; ++style) for (int i=0; i<TouchHud::BindingCount; ++i) {
         AddWidget(path, std::string(labels[style-1][i]) + "##TouchBinding" + std::to_string(style) + "_" + TouchHud::Keys[i], WIDGET_CVAR_COMBOBOX)

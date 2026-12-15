@@ -83,6 +83,12 @@ bool Apply() {
 }
 } // namespace
 
+// Used by Apply ReDemake Profile (Settings > Touch Controls): same layout
+// as the button below, including Free Look + Right Stick Aiming.
+extern "C" int RemakeGamepadPreset_Apply(void) {
+    return Apply() ? 1 : 0;
+}
+
 extern "C" void RemakeGamepadPreset_Draw() {
     static double messageUntil = 0.0;
     static bool failed = false;

@@ -1147,6 +1147,12 @@ public class MainActivity extends SDLActivity{
                 .putBoolean("touchRightStickFloating", floatingRight).apply();
         runOnUiThread(this::applyTouchControlsVisibility);
     }
+    public void setTouchSwipeLookFromNative(boolean swipeLook, float sensitivity, boolean invertY) {
+        preferences.edit().putBoolean("touchSwipeLook", swipeLook)
+                .putFloat("touchSwipeLookSensitivity", sensitivity)
+                .putBoolean("touchSwipeLookInvertY", invertY).apply();
+        runOnUiThread(this::applyTouchControlsVisibility);
+    }
     public void editIntegratedTouchFromNative() {
         runOnUiThread(() -> {
             if (preferences.getInt("integratedTouchMode", 3) == 0 ||
@@ -1406,7 +1412,10 @@ public class MainActivity extends SDLActivity{
                     preferences.getBoolean(PREF_TOUCH_LEFT_STICK_FLOATING, true),
                     preferences.getBoolean("touchRightStickFloating", true),
                     preferences.getFloat("integratedTouchScale", 1),
-                    preferences.getFloat("integratedTouchOpacity", .55f), transparentSticks);
+                    preferences.getFloat("integratedTouchOpacity", .55f), transparentSticks,
+                    preferences.getBoolean("touchSwipeLook", true),
+                    preferences.getFloat("touchSwipeLookSensitivity", 1f),
+                    preferences.getBoolean("touchSwipeLookInvertY", false));
             if (integratedMode != 0) {
                 overlayView.setVisibility(View.GONE);
                 DisableTouchArea();

@@ -2005,6 +2005,22 @@ static void GlassHandleTap(PlayState* play, f32 x, f32 y) {
     PauseContext* pauseCtx = &play->pauseCtx;
     s32 i;
 
+    // The A Agree / B Back hints drawn bottom-right (GlassDrawHearts) are
+    // tappable OK/Back pills: Glass suppresses the Java chrome pills, so
+    // these rects are the touch OK/Back. Generous height for thumbs.
+    {
+        s32 left, right;
+        GlassEdges(&left, &right);
+        if (GlassInRect(x, y, right - 132, 206, right - 68, 240)) {
+            GlassOk(play);
+            return;
+        }
+        if (GlassInRect(x, y, right - 68, 206, right - 2, 240)) {
+            GlassBack(play);
+            return;
+        }
+    }
+
     if (sPanelView != GLASS_PANEL_NONE) {
         for (i = 0; i < GlassPanelButtonCount(); i++) {
             s32 x0, y0, x1, y1;
