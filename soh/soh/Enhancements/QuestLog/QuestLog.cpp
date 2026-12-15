@@ -845,7 +845,6 @@ extern "C" void QuestLog_Draw(void) {
         } else if (gPlayState->pauseCtx.state != 6) {
             return; // transient pause states: keep open, draw once settled
         } else {
-        } else {
             Refresh();
             if (sCurrent < 0) {
                 QuestLog_Close();
